@@ -1,0 +1,122 @@
+from typing import Any
+
+from pymongo import ASCENDING, DESCENDING, ReturnDocument
+from pymongo.asynchronous.collection import AsyncCollection
+from pymongo.asynchronous.database import AsyncDatabase
+
+from backend.app.models.message import Message
+from backend.app.models.thread import AgentSettings, Thread, ThreadStatus, utc_now
+
+
+class _Unset:
+    """Sentinel distinguishing omitted optional fields from explicit None."""
+
+
+UNSET = _Unset()
+
+
+def _to_mongo_doc(model_data: dict[str, Any]) -> dict[str, Any]:
+    """Convert a model dictionary with `id` into a Mongo document with `_id`."""
+    doc = dict(model_data)
+    doc["_id"] = doc.pop("id")
+    return doc
+
+
+def _from_mongo_doc(doc: dict[str, Any]) -> dict[str, Any]:
+    """Convert a Mongo document with `_id` back to a model dictionary with `id`."""
+    data = dict(doc)
+    data["id"] = str(data.pop("_id"))
+    return data
+
+
+async def ensure_indexes(db: AsyncDatabase[dict[str, Any]]) -> None:
+    """Create MongoDB indexes needed for thread and message queries."""
+    await db["threads"].create_index([("updated_at", DESCENDING)])
+    await db["messages"].create_index([("thread_id", ASCENDING), ("created_at", ASCENDING)])
+
+
+class ThreadRepository:
+    """MongoDB persistence operations for Thread documents."""
+
+    def __init__(self, db: AsyncDatabase[dict[str, Any]]) -> None:
+        self._collection: AsyncCollection[dict[str, Any]] = db["threads"]
+
+    async def create(self, thread: Thread) -> Thread:
+        """Insert a new thread and return the stored model."""
+        doc = _to_mongo_doc(thread.model_dump())
+        await self._collection.insert_one(doc)
+        return thread
+
+    async def get(self, thread_id: str) -> Thread | None:
+        """Fetch a thread by ID, or return None if not found."""
+        doc = await self._collection.find_one({"_id": thread_id})
+        if doc is None:
+            return None
+        return Thread.model_validate(_from_mongo_doc(doc))
+
+    async def list(self, limit: int = 100) -> list[Thread]:
+        """List threads ordered by most recently updated first."""
+        cursor = self._collection.find().sort([("updated_at", DESCENDING), ("_id", ASCENDING)]).limit(limit)
+        docs = await cursor.to_list(length=limit)
+        return [Thread.model_validate(_from_mongo_doc(doc)) for doc in docs]
+
+    async def update(
+        self,
+        thread_id: str,
+        *,
+        title: str | None = None,
+        agent: str | None = None,
+        workspace: str | None = None,
+        status: ThreadStatus | None = None,
+        settings: AgentSettings | None = None,
+        active_run_id: str | None | _Unset = UNSET,
+        last_error: str | None | _Unset = UNSET,
+    ) -> Thread | None:
+        """Update selected fields on a thread and return the updated model."""
+        updates: dict[str, Any] = {"updated_at": utc_now()}
+        if title is not None:
+            updates["title"] = title
+        if agent is not None:
+            updates["agent"] = agent
+        if workspace is not None:
+            updates["workspace"] = workspace
+        if status is not None:
+            updates["status"] = status.value
+        if settings is not None:
+            updates["settings"] = settings.model_dump()
+        if not isinstance(active_run_id, _Unset):
+            updates["active_run_id"] = active_run_id
+        if not isinstance(last_error, _Unset):
+            updates["last_error"] = last_error
+
+        doc = await self._collection.find_one_and_update(
+            {"_id": thread_id},
+            {"$set": updates},
+            return_document=ReturnDocument.AFTER,
+        )
+        if doc is None:
+            return None
+        return Thread.model_validate(_from_mongo_doc(doc))
+
+
+class MessageRepository:
+    """MongoDB persistence operations for Message documents."""
+
+    def __init__(self, db: AsyncDatabase[dict[str, Any]]) -> None:
+        self._collection: AsyncCollection[dict[str, Any]] = db["messages"]
+
+    async def append(self, message: Message) -> Message:
+        """Append a message to a thread's history."""
+        doc = _to_mongo_doc(message.model_dump())
+        await self._collection.insert_one(doc)
+        return message
+
+    async def list_by_thread(self, thread_id: str, limit: int = 500) -> list[Message]:
+        """List messages for a thread ordered chronologically."""
+        cursor = (
+            self._collection.find({"thread_id": thread_id})
+            .sort([("created_at", ASCENDING), ("_id", ASCENDING)])
+            .limit(limit)
+        )
+        docs = await cursor.to_list(length=limit)
+        return [Message.model_validate(_from_mongo_doc(doc)) for doc in docs]

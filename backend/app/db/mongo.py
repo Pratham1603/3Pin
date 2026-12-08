@@ -9,6 +9,7 @@ def create_mongo_client(settings: Settings) -> AsyncMongoClient[dict[str, Any]]:
     """Create a PyMongo async client configured for the application."""
     return AsyncMongoClient(
         settings.mongo_uri,
+        tz_aware=True,
         serverSelectionTimeoutMS=2000,
         connectTimeoutMS=2000,
     )
