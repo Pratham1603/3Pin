@@ -13,6 +13,7 @@ dependencies = [
     "redis>=5.2.0",
     "streamlit>=1.40.0",
     "httpx>=0.27.0",
+    "agent-client-protocol>=1.1.0",
 ]
 
 [dependency-groups]

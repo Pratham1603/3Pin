@@ -1,0 +1,44 @@
+from abc import ABC, abstractmethod
+from collections.abc import AsyncIterator
+
+from pydantic import BaseModel
+
+from backend.app.models import AgentEvent, AgentSettings
+
+
+class AgentCapabilities(BaseModel):
+    """Capabilities supported by a specific agent adapter."""
+
+    supports_streaming: bool = True
+    supports_stop: bool = True
+    supports_approvals: bool = False
+    supports_model_selection: bool = False
+    supports_resume: bool = False
+
+
+class AgentAdapter(ABC):
+    """Shared interface for all coding-agent CLI adapters."""
+
+    name: str
+    display_name: str
+    capabilities: AgentCapabilities
+
+    @abstractmethod
+    async def start(
+        self,
+        prompt: str,
+        workspace: str,
+        settings: AgentSettings,
+        *,
+        thread_id: str = "default",
+        run_id: str = "default",
+    ) -> None:
+        """Start an agent run for the given prompt and workspace."""
+
+    @abstractmethod
+    def stream_events(self) -> AsyncIterator[AgentEvent]:
+        """Yield structured AgentEvent objects produced by the active run."""
+
+    @abstractmethod
+    async def stop(self) -> None:
+        """Stop the active agent run cleanly."""

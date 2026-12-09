@@ -1,0 +1,123 @@
+"""Tiny fake ACP agent subprocess used by Phase 2 tests."""
+
+import asyncio
+import sys
+from typing import Any
+from uuid import uuid4
+
+from acp import PROTOCOL_VERSION, Agent, InitializeResponse, NewSessionResponse, PromptResponse, run_agent
+from acp.interfaces import Client
+from acp.schema import (
+    AgentMessageChunk,
+    AgentPlanUpdate,
+    AgentThoughtChunk,
+    ContentToolCallContent,
+    PlanEntry,
+    TextContentBlock,
+    ToolCallProgress,
+    ToolCallStart,
+)
+
+
+class FakeAcpAgent(Agent):
+    """Scripted ACP agent answering initialize, new_session, prompt, and cancel."""
+
+    def __init__(self, *, hang_init: bool = False) -> None:
+        self._hang_init = hang_init
+        self._conn: Client | None = None
+        self._cancel_events: dict[str, asyncio.Event] = {}
+
+    def on_connect(self, conn: Client) -> None:
+        self._conn = conn
+
+    async def initialize(self, protocol_version: int, **kwargs: Any) -> InitializeResponse:
+        if self._hang_init:
+            await asyncio.sleep(30.0)
+        return InitializeResponse(protocol_version=PROTOCOL_VERSION)
+
+    async def new_session(self, cwd: str, **kwargs: Any) -> NewSessionResponse:
+        session_id = uuid4().hex
+        self._cancel_events[session_id] = asyncio.Event()
+        return NewSessionResponse(session_id=session_id)
+
+    async def cancel(self, session_id: str, **kwargs: Any) -> None:
+        event = self._cancel_events.get(session_id)
+        if event is not None:
+            event.set()
+
+    async def prompt(self, session_id: str, prompt: list[Any], **kwargs: Any) -> PromptResponse:
+        assert self._conn is not None
+        text = " ".join(getattr(block, "text", "") for block in prompt)
+        cancel_event = self._cancel_events.setdefault(session_id, asyncio.Event())
+
+        if "[crash]" in text:
+            sys.stderr.write("fake acp crash on stderr\n")
+            sys.stderr.flush()
+            sys.exit(1)
+
+        if "[hang]" in text:
+            await self._conn.session_update(
+                session_id=session_id,
+                update=AgentMessageChunk(content=TextContentBlock(text="Hanging before response...")),
+            )
+            await asyncio.sleep(30.0)
+            return PromptResponse(stop_reason="end_turn")
+
+        if "[slow]" in text:
+            await self._conn.session_update(
+                session_id=session_id,
+                update=AgentMessageChunk(content=TextContentBlock(text="Starting slow work...")),
+            )
+            try:
+                await asyncio.wait_for(cancel_event.wait(), timeout=10.0)
+                return PromptResponse(stop_reason="cancelled")
+            except TimeoutError:
+                return PromptResponse(stop_reason="end_turn")
+
+        if "[plan]" in text:
+            await self._conn.session_update(
+                session_id=session_id,
+                update=AgentPlanUpdate(
+                    entries=[PlanEntry(content="Inspect repo", status="in_progress", priority="medium")]
+                ),
+            )
+            await self._conn.session_update(
+                session_id=session_id,
+                update=AgentThoughtChunk(content=TextContentBlock(text="Thinking through plan")),
+            )
+
+        await self._conn.session_update(
+            session_id=session_id,
+            update=ToolCallStart(
+                tool_call_id="tc-1",
+                title="Read README.md",
+                name="read_file",
+                kind="read",
+                status="in_progress",
+                raw_input={"path": "README.md"},
+            ),
+        )
+        await self._conn.session_update(
+            session_id=session_id,
+            update=ToolCallProgress(
+                tool_call_id="tc-1",
+                title="Read README.md",
+                name="read_file",
+                status="completed",
+                content=[ContentToolCallContent(content=TextContentBlock(text="# AgentHub"))],
+            ),
+        )
+        await self._conn.session_update(
+            session_id=session_id,
+            update=AgentMessageChunk(content=TextContentBlock(text="Hello from ACP. ")),
+        )
+        await self._conn.session_update(
+            session_id=session_id,
+            update=AgentMessageChunk(content=TextContentBlock(text=f"Prompt was: {text}")),
+        )
+        return PromptResponse(stop_reason="end_turn")
+
+
+if __name__ == "__main__":
+    hang_init = "--hang-init" in sys.argv[1:]
+    asyncio.run(run_agent(FakeAcpAgent(hang_init=hang_init)))
