@@ -2,6 +2,8 @@
 
 A local-first web UI and FastAPI backend that controls multiple coding-agent CLIs from one interface using the **Agent Client Protocol (ACP)**.
 
+> **Safety Warning:** Coding agents can edit files and execute shell commands inside the thread's project folder. Always point threads to **throwaway or version-controlled repos**, and keep `ALLOWED_WORKSPACE_ROOTS` in `.env` as short and specific as possible (for example, `C:\Users\Pratham\agenthub-sandbox`).
+
 ## Prerequisites
 
 - Python 3.11+
@@ -45,6 +47,19 @@ A local-first web UI and FastAPI backend that controls multiple coding-agent CLI
    ```bash
    uv run pytest -v
    ```
+
+## Add OpenCode
+
+AgentHub registers **OpenCode (`1.19.6`)** in [registry.py](backend/app/agents/registry.py) using `opencode acp`:
+
+1. Verify OpenCode is installed and signed in on your machine:
+   ```bash
+   opencode --version
+   opencode acp --help
+   ```
+   *(Sign in from your own terminal with `opencode auth login` if you have not already.)*
+2. Add your sandbox folder to `ALLOWED_WORKSPACE_ROOTS` in `.env` (for example, `ALLOWED_WORKSPACE_ROOTS=.,C:\Users\Pratham\agenthub-sandbox`).
+3. **Permissions note (OpenCode 1.19.6):** By default, OpenCode's `build` agent sets `"*": "allow"`, so it executes `edit` and `bash` without sending ACP `session/request_permission` requests. You can make OpenCode ask on a per-process basis (without editing your global config) by setting `OPENCODE_PERMISSION={"edit":"ask","bash":"ask"}` in the adapter's `env` config.
 
 ## Adding a New ACP Agent via the Registry
 

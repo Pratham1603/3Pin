@@ -50,12 +50,16 @@ class AgentRunner:
         redis_client: Redis,
         registry: AgentRegistry,
         settings: Settings,
+        chunk_flush_interval: float = 0.15,
+        chunk_flush_chars: int = 200,
     ) -> None:
         self._thread_repo = thread_repo
         self._message_repo = message_repo
         self._redis = redis_client
         self._registry = registry
         self._settings = settings
+        self._chunk_flush_interval = chunk_flush_interval
+        self._chunk_flush_chars = chunk_flush_chars
         self._active_runs: dict[str, _ActiveRun] = {}
         self._locks: dict[str, asyncio.Lock] = {}
 
@@ -128,19 +132,74 @@ class AgentRunner:
         error_messages: list[str],
         state: dict[str, object],
     ) -> None:
-        """Consume events from the adapter and defer DONE until MongoDB finalizes."""
-        async for event in adapter.stream_events():
-            if event.type == AgentEventType.TEXT and event.text:
-                text_parts.append(event.text)
-            if event.type == AgentEventType.ERROR or event.is_error:
-                state["saw_error"] = True
-                if event.text:
-                    error_messages.append(event.text)
-            if event.type == AgentEventType.DONE:
-                # Hold DONE until MongoDB persists the final message and thread status.
-                state["done_event"] = event
-                continue
-            await self._push_event(event)
+        """Consume adapter events, batch consecutive text/thought chunks, and push to Redis."""
+        pending_template: AgentEvent | None = None
+        pending_parts: list[str] = []
+        pending_chars = 0
+
+        async def _flush_pending() -> None:
+            nonlocal pending_template, pending_parts, pending_chars
+            if pending_template is None:
+                return
+            merged = pending_template.model_copy(update={"text": "".join(pending_parts)})
+            pending_template = None
+            pending_parts = []
+            pending_chars = 0
+            await self._push_event(merged)
+
+        aiter = adapter.stream_events().__aiter__()
+        next_task: asyncio.Task[AgentEvent] | None = None
+        try:
+            while True:
+                if next_task is None:
+                    next_task = asyncio.create_task(aiter.__anext__())
+
+                try:
+                    if pending_template is not None:
+                        event = await asyncio.wait_for(
+                            asyncio.shield(next_task),
+                            timeout=self._chunk_flush_interval,
+                        )
+                    else:
+                        event = await next_task
+                    next_task = None
+                except TimeoutError:
+                    await _flush_pending()
+                    continue
+                except StopAsyncIteration:
+                    next_task = None
+                    break
+
+                if event.type == AgentEventType.TEXT and event.text:
+                    text_parts.append(event.text)
+
+                if event.type in (AgentEventType.TEXT, AgentEventType.THOUGHT) and event.text:
+                    if pending_template is not None and pending_template.type != event.type:
+                        await _flush_pending()
+                    if pending_template is None:
+                        pending_template = event
+                    pending_parts.append(event.text)
+                    pending_chars += len(event.text)
+                    if pending_chars >= self._chunk_flush_chars:
+                        await _flush_pending()
+                    continue
+
+                await _flush_pending()
+                if event.type == AgentEventType.ERROR or event.is_error:
+                    state["saw_error"] = True
+                    if event.text:
+                        error_messages.append(event.text)
+                if event.type == AgentEventType.DONE:
+                    # Hold DONE until MongoDB persists the final message and thread status.
+                    state["done_event"] = event
+                    continue
+                await self._push_event(event)
+        finally:
+            if next_task is not None and not next_task.done():
+                next_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, StopAsyncIteration, Exception):
+                    await next_task
+            await _flush_pending()
 
     async def _execute_run(
         self,

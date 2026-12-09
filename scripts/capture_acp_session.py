@@ -1,0 +1,226 @@
+"""Capture raw ACP JSON-RPC messages from a registered ACP agent into a JSONL fixture."""
+
+import argparse
+import asyncio
+import contextlib
+import json
+import os
+import sys
+from pathlib import Path
+from typing import Any
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from acp import (  # noqa: E402
+    PROTOCOL_VERSION,
+    Client,
+    RequestError,
+    RequestPermissionResponse,
+    spawn_agent_process,
+)
+from acp.connection import StreamEvent  # noqa: E402
+from acp.core import DEFAULT_STDIO_BUFFER_LIMIT_BYTES  # noqa: E402
+from acp.schema import (  # noqa: E402
+    ClientCapabilities,
+    DeniedOutcome,
+    Implementation,
+    TextContentBlock,
+)
+
+from backend.app.agents import create_default_registry, resolve_command  # noqa: E402
+
+
+class _CaptureClient(Client):
+    """Minimal ACP Client handler used during session capture."""
+
+    def on_connect(self, conn: Any) -> None:
+        pass
+
+    async def session_update(self, session_id: str, update: Any, **kwargs: Any) -> None:
+        kind = getattr(update, "session_update", type(update).__name__)
+        print(f"[session/update] {kind}", flush=True)
+
+    async def request_permission(
+        self,
+        session_id: str,
+        tool_call: Any,
+        options: list[Any],
+        **kwargs: Any,
+    ) -> RequestPermissionResponse:
+        tool_name = (
+            getattr(tool_call, "name", None)
+            or getattr(tool_call, "title", None)
+            or "permission"
+        )
+        offered = [
+            f"{getattr(opt, 'option_id', '')}:{getattr(opt, 'kind', '')}({getattr(opt, 'name', '')})"
+            for opt in options
+        ]
+        response = RequestPermissionResponse(outcome=DeniedOutcome())
+        print(
+            f"[request_permission] tool={tool_name} options={offered} -> response=cancelled",
+            flush=True,
+        )
+        return response
+
+    async def write_text_file(self, session_id: str, path: str, content: str, **kwargs: Any) -> Any:
+        raise RequestError.method_not_found("fs/write_text_file")
+
+    async def read_text_file(
+        self,
+        session_id: str,
+        path: str,
+        line: int | None = None,
+        limit: int | None = None,
+        **kwargs: Any,
+    ) -> Any:
+        raise RequestError.method_not_found("fs/read_text_file")
+
+    async def ext_method(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+        return {}
+
+    async def ext_notification(self, method: str, params: dict[str, Any]) -> None:
+        return None
+
+
+async def _drain_stderr(proc: asyncio.subprocess.Process) -> None:
+    if proc.stderr is None:
+        return
+    try:
+        while True:
+            line = await proc.stderr.readline()
+            if not line:
+                break
+            text = line.decode("utf-8", errors="replace").rstrip()
+            if text:
+                print(f"[agent stderr] {text}", file=sys.stderr, flush=True)
+    except Exception:
+        pass
+
+
+async def capture_session(
+    *,
+    agent_id: str,
+    workspace: Path,
+    prompt: str,
+    output_path: Path,
+    timeout_seconds: float,
+) -> int:
+    """Spawn the configured ACP agent, run one prompt, and write wire messages to JSONL."""
+    registry = create_default_registry()
+    config = registry.get_acp_config(agent_id)
+    if config is None:
+        raise ValueError(f"Agent '{agent_id}' is not an ACP agent in the registry")
+
+    if not workspace.is_dir():
+        raise FileNotFoundError(f"Workspace folder does not exist: {workspace}")
+
+    executable = resolve_command(config.command)
+    proc_env = dict(os.environ)
+    proc_env.update(config.env)
+
+    recorded: list[dict[str, Any]] = []
+
+    def observer(event: StreamEvent) -> None:
+        recorded.append(
+            {
+                "direction": event.direction.value,
+                "message": event.message,
+            }
+        )
+
+    async def _run() -> str:
+        async with spawn_agent_process(
+            _CaptureClient(),
+            executable,
+            *config.args,
+            env=proc_env,
+            cwd=str(workspace),
+            transport_kwargs={
+                "limit": DEFAULT_STDIO_BUFFER_LIMIT_BYTES,
+                "shutdown_timeout": 2.0,
+            },
+            observers=[observer],
+        ) as (conn, proc):
+            stderr_task = asyncio.create_task(_drain_stderr(proc))
+            try:
+                init_resp = await conn.initialize(
+                    protocol_version=PROTOCOL_VERSION,
+                    client_capabilities=ClientCapabilities(),
+                    client_info=Implementation(
+                        name="agenthub-capture",
+                        title="AgentHub Capture",
+                        version="0.1.0",
+                    ),
+                )
+                print(f"[initialize] protocol_version={init_resp.protocol_version}", flush=True)
+
+                sess_resp = await conn.new_session(cwd=str(workspace))
+                print(f"[new_session] session_id={sess_resp.session_id}", flush=True)
+
+                prompt_resp = await conn.prompt(
+                    session_id=sess_resp.session_id,
+                    prompt=[TextContentBlock(text=prompt)],
+                )
+                print(f"[prompt] stop_reason={prompt_resp.stop_reason}", flush=True)
+                return str(prompt_resp.stop_reason)
+            finally:
+                stderr_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await stderr_task
+
+    try:
+        await asyncio.wait_for(_run(), timeout=timeout_seconds)
+    finally:
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        with output_path.open("w", encoding="utf-8") as fh:
+            for item in recorded:
+                fh.write(json.dumps(item, ensure_ascii=False) + "\n")
+
+    print(f"Saved {len(recorded)} raw ACP messages to {output_path}", flush=True)
+    return len(recorded)
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Capture raw ACP protocol messages from a registered ACP agent."
+    )
+    parser.add_argument("--agent", default="opencode", help="Registry ID of the ACP agent")
+    parser.add_argument("--workspace", required=True, help="Workspace folder path for the session")
+    parser.add_argument("--prompt", required=True, help="Prompt text to send")
+    parser.add_argument(
+        "--name",
+        required=True,
+        help="Fixture base name (saved to backend/tests/fixtures/acp/<name>.jsonl)",
+    )
+    parser.add_argument(
+        "--timeout",
+        type=float,
+        default=120.0,
+        help="Hard timeout in seconds (default: 120)",
+    )
+    return parser.parse_args()
+
+
+def main() -> None:
+    args = parse_args()
+    safe_name = Path(args.name).name
+    if not safe_name or safe_name != args.name or safe_name in (".", ".."):
+        raise SystemExit(f"Invalid fixture name: {args.name}")
+
+    output_path = REPO_ROOT / "backend" / "tests" / "fixtures" / "acp" / f"{safe_name}.jsonl"
+    asyncio.run(
+        capture_session(
+            agent_id=args.agent,
+            workspace=Path(args.workspace).expanduser().resolve(),
+            prompt=args.prompt,
+            output_path=output_path,
+            timeout_seconds=args.timeout,
+        )
+    )
+
+
+if __name__ == "__main__":
+    main()

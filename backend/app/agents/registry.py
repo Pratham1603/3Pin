@@ -30,6 +30,7 @@ class _AgentEntry:
     capabilities: AgentCapabilities
     factory: Callable[[], AgentAdapter]
     available: bool = True
+    acp_config: AcpAgentConfig | None = None
 
 
 class AgentRegistry:
@@ -56,6 +57,7 @@ class AgentRegistry:
             capabilities=config.capabilities,
             factory=lambda cfg=config: AcpAdapter(cfg),
             available=available,
+            acp_config=config,
         )
 
     def get(self, name: str) -> AgentInfo:
@@ -69,6 +71,13 @@ class AgentRegistry:
             capabilities=entry.capabilities,
             available=entry.available,
         )
+
+    def get_acp_config(self, name: str) -> AcpAgentConfig | None:
+        """Return the AcpAgentConfig for a registered ACP agent, or None."""
+        entry = self._entries.get(name)
+        if entry is None:
+            raise UnknownAgentError(f"Unknown agent: {name}")
+        return entry.acp_config
 
     def validate_name(self, name: str) -> str:
         """Validate that `name` exists in the registry and return it."""
@@ -99,4 +108,19 @@ def create_default_registry() -> AgentRegistry:
     """Create the default registry populated with built-in adapters."""
     registry = AgentRegistry()
     registry.register(FakeAdapter)
+    registry.register_acp(
+        AcpAgentConfig(
+            id="opencode",
+            display_name="OpenCode",
+            command="opencode",
+            args=["acp"],
+            capabilities=AgentCapabilities(
+                supports_streaming=True,
+                supports_stop=True,
+                supports_approvals=False,
+                supports_model_selection=False,
+                supports_resume=False,
+            ),
+        )
+    )
     return registry

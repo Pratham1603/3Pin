@@ -90,11 +90,21 @@ class _FakeApiClient:
                     "id": "1-0",
                     "thread_id": thread_id,
                     "run_id": "run-1",
-                    "type": "status",
-                    "text": "Working...",
-                }
+                    "type": "thought",
+                    "text": "Checking files before responding...",
+                },
+                {
+                    "id": "1-1",
+                    "thread_id": thread_id,
+                    "run_id": "run-1",
+                    "type": "tool_end",
+                    "tool_name": "edit",
+                    "tool_output": "Permission denied (approvals are not enabled).",
+                    "is_error": True,
+                    "metadata": {"denied": True},
+                },
             ],
-            "last_id": "1-0",
+            "last_id": "1-1",
         }
 
     def stop_thread(self, thread_id: str) -> dict[str, Any]:
@@ -164,6 +174,9 @@ def test_streamlit_app_creates_thread_and_submits_message() -> None:
     assert fake_client.sent_messages == [("t2", "Build tests")]
     # Thread is now running, so Stop button is visible
     assert any(btn.label == "Stop" for btn in at.button)
+    # Collapsed Thinking expander and DENIED tool result render cleanly
+    assert any(exp.label == "Thinking..." and exp.proto.expanded is False for exp in at.expander)
+    assert any("DENIED" in md.value and "edit" in md.value for md in at.markdown)
 
 
 def test_streamlit_app_shows_friendly_error_when_backend_down() -> None:

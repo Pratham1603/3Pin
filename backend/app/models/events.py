@@ -11,6 +11,7 @@ class AgentEventType(StrEnum):
     """Structured event types emitted by agent CLI adapters."""
 
     TEXT = "text"
+    THOUGHT = "thought"
     TOOL_START = "tool_start"
     TOOL_END = "tool_end"
     STATUS = "status"

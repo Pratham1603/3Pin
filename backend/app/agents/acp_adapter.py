@@ -1,6 +1,7 @@
 import asyncio
 import contextlib
 import json
+import os
 import shutil
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -18,6 +19,7 @@ from acp.schema import (
     AgentMessageChunk,
     AgentPlanUpdate,
     AgentThoughtChunk,
+    AvailableCommandsUpdate,
     ClientCapabilities,
     ContentToolCallContent,
     DeniedOutcome,
@@ -28,6 +30,7 @@ from acp.schema import (
     TextContentBlock,
     ToolCallProgress,
     ToolCallStart,
+    UsageUpdate,
 )
 from pydantic import BaseModel, Field
 
@@ -76,16 +79,13 @@ def _extract_text(content: Any) -> str:
 
 def _extract_tool_output(progress: ToolCallProgress) -> str:
     """Extract readable output text from a ToolCallProgress update."""
-    if progress.raw_output is not None:
-        if isinstance(progress.raw_output, str):
-            return progress.raw_output
-        return json.dumps(progress.raw_output, ensure_ascii=False)
-
     if progress.content:
         parts: list[str] = []
         for item in progress.content:
             if isinstance(item, ContentToolCallContent):
-                parts.append(_extract_text(item.content))
+                text = _extract_text(item.content)
+                if text:
+                    parts.append(text)
             elif isinstance(item, FileEditToolCallContent):
                 parts.append(f"Edited {item.path}")
             elif isinstance(item, TerminalToolCallContent):
@@ -93,7 +93,27 @@ def _extract_tool_output(progress: ToolCallProgress) -> str:
         if parts:
             return "\n".join(parts)
 
+    if progress.raw_output is not None:
+        if isinstance(progress.raw_output, str):
+            return progress.raw_output
+        if isinstance(progress.raw_output, dict) and isinstance(
+            progress.raw_output.get("output"), str
+        ):
+            return str(progress.raw_output["output"])
+        return json.dumps(progress.raw_output, ensure_ascii=False)
+
     return progress.title or ""
+
+
+def _format_in_progress_text(progress: ToolCallProgress) -> str:
+    """Build a concise status summary for an in-progress ToolCallProgress."""
+    title = progress.title or progress.name or "tool"
+    if isinstance(progress.raw_input, dict):
+        if isinstance(progress.raw_input.get("filePath"), str):
+            return f"{title}: {progress.raw_input['filePath']}"
+        if isinstance(progress.raw_input.get("command"), str):
+            return f"{title}: {progress.raw_input['command']}"
+    return title
 
 
 def map_acp_update_to_events(
@@ -103,16 +123,21 @@ def map_acp_update_to_events(
     run_id: str,
 ) -> list[AgentEvent]:
     """Map one ACP session/update payload to zero or more AgentEvent objects."""
+    if isinstance(update, AvailableCommandsUpdate):
+        return []
+
     if isinstance(update, AgentMessageChunk):
         text = _extract_text(update.content)
         if not text:
             return []
+        meta = {"message_id": update.message_id} if update.message_id else {}
         return [
             AgentEvent(
                 thread_id=thread_id,
                 run_id=run_id,
                 type=AgentEventType.TEXT,
                 text=text,
+                metadata=meta,
             )
         ]
 
@@ -120,13 +145,14 @@ def map_acp_update_to_events(
         text = _extract_text(update.content)
         if not text:
             return []
+        meta = {"message_id": update.message_id} if update.message_id else {}
         return [
             AgentEvent(
                 thread_id=thread_id,
                 run_id=run_id,
-                type=AgentEventType.STATUS,
+                type=AgentEventType.THOUGHT,
                 text=text,
-                metadata={"kind": "thought"},
+                metadata=meta,
             )
         ]
 
@@ -171,13 +197,12 @@ def map_acp_update_to_events(
                     },
                 )
             ]
-        status_text = update.title or f"Tool {update.tool_call_id}: {update.status or 'update'}"
         return [
             AgentEvent(
                 thread_id=thread_id,
                 run_id=run_id,
                 type=AgentEventType.STATUS,
-                text=status_text,
+                text=_format_in_progress_text(update),
                 metadata={
                     "tool_call_id": update.tool_call_id,
                     "status": update.status,
@@ -194,6 +219,17 @@ def map_acp_update_to_events(
                 type=AgentEventType.STATUS,
                 text=summary or "Plan updated",
                 metadata={"kind": "plan"},
+            )
+        ]
+
+    if isinstance(update, UsageUpdate):
+        return [
+            AgentEvent(
+                thread_id=thread_id,
+                run_id=run_id,
+                type=AgentEventType.STATUS,
+                text=f"Context usage: {update.used}/{update.size} tokens",
+                metadata={"kind": "usage", "used": update.used, "size": update.size},
             )
         ]
 
@@ -242,13 +278,25 @@ class _AdapterAcpClient(Client):
         **kwargs: Any,
     ) -> RequestPermissionResponse:
         # Approvals are not wired yet; deny immediately so the agent never blocks on input.
-        title = getattr(tool_call, "title", None) or "permission request"
+        tool_name = (
+            getattr(tool_call, "name", None)
+            or getattr(tool_call, "title", None)
+            or "permission"
+        )
+        tool_call_id = getattr(tool_call, "tool_call_id", None)
         await self._queue.put(
             AgentEvent(
                 thread_id=self._thread_id,
                 run_id=self._run_id,
-                type=AgentEventType.STATUS,
-                text=f"Auto-declined permission request: {title}",
+                type=AgentEventType.TOOL_END,
+                tool_name=tool_name,
+                tool_output="Permission denied (approvals are not enabled).",
+                text=f"Denied: {tool_name}",
+                is_error=True,
+                metadata={
+                    "denied": True,
+                    "tool_call_id": tool_call_id,
+                },
             )
         )
         return RequestPermissionResponse(outcome=DeniedOutcome())
@@ -348,12 +396,14 @@ class AcpAdapter(AgentAdapter):
             executable = resolve_command(self._config.command)
             args = [*self._config.args, *settings.extra_args]
             client = _AdapterAcpClient(self._queue, thread_id=thread_id, run_id=run_id)
+            proc_env = dict(os.environ)
+            proc_env.update(self._config.env)
 
             async with spawn_agent_process(
                 client,
                 executable,
                 *args,
-                env=self._config.env or None,
+                env=proc_env,
                 cwd=workspace,
                 transport_kwargs={
                     "limit": DEFAULT_STDIO_BUFFER_LIMIT_BYTES,

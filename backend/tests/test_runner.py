@@ -266,9 +266,9 @@ async def test_runner_streams_events_and_persists_assistant_message(tmp_path: Pa
         AgentEventType.TOOL_START,
         AgentEventType.TOOL_END,
         AgentEventType.TEXT,
-        AgentEventType.TEXT,
         AgentEventType.DONE,
     ]
+    assert "All scripted steps completed." in (events[3].text or "")
     first_id = events[0].id
     assert first_id is not None
 
@@ -276,7 +276,6 @@ async def test_runner_streams_events_and_persists_assistant_message(tmp_path: Pa
     assert [e.type for e in after_first] == [
         AgentEventType.TOOL_START,
         AgentEventType.TOOL_END,
-        AgentEventType.TEXT,
         AgentEventType.TEXT,
         AgentEventType.DONE,
     ]
@@ -367,3 +366,85 @@ async def test_runner_timeout_sets_error_status(tmp_path: Path) -> None:
     assert any(e.type == AgentEventType.ERROR for e in events)
     assert events[-1].type == AgentEventType.DONE
     assert events[-1].is_error is True
+
+
+class _BurstThoughtAndTextAdapter(AgentAdapter):
+    name = "burst-fake"
+    display_name = "Burst Fake"
+    capabilities = AgentCapabilities(supports_streaming=True, supports_stop=True)
+
+    async def start(
+        self,
+        prompt: str,
+        workspace: str,
+        settings: AgentSettings,
+        *,
+        thread_id: str = "default",
+        run_id: str = "default",
+    ) -> None:
+        self._thread_id = thread_id
+        self._run_id = run_id
+
+    async def stream_events(self) -> AsyncIterator[AgentEvent]:
+        # 50 single-token thought chunks (~300 chars total -> flushes at >=200 chars and on type switch)
+        for _ in range(50):
+            yield AgentEvent(
+                thread_id=self._thread_id,
+                run_id=self._run_id,
+                type=AgentEventType.THOUGHT,
+                text="think ",
+            )
+        # First text chunk followed by a >150ms pause so timer flush fires
+        yield AgentEvent(
+            thread_id=self._thread_id,
+            run_id=self._run_id,
+            type=AgentEventType.TEXT,
+            text="Part 1. ",
+        )
+        await asyncio.sleep(0.22)
+        yield AgentEvent(
+            thread_id=self._thread_id,
+            run_id=self._run_id,
+            type=AgentEventType.TEXT,
+            text="Part 2.",
+        )
+        yield AgentEvent(
+            thread_id=self._thread_id,
+            run_id=self._run_id,
+            type=AgentEventType.DONE,
+        )
+
+    async def stop(self) -> None:
+        return None
+
+
+async def test_runner_batches_thought_and_text_chunks_and_excludes_thoughts_from_message(
+    tmp_path: Path,
+) -> None:
+    """Verify consecutive thought/text chunks batch by size, timer, and type, without saving thoughts."""
+    runner, thread_repo, message_repo = _make_runner(
+        tmp_path, extra_adapters=[_BurstThoughtAndTextAdapter]
+    )
+    thread = await thread_repo.create(
+        Thread(id="t-batch", agent="burst-fake", workspace=str(tmp_path))
+    )
+
+    await runner.start_run(thread.id, "Batch test")
+    await runner.wait_for_run(thread.id, timeout=5.0)
+
+    events = await runner.list_events(thread.id)
+    thought_events = [e for e in events if e.type == AgentEventType.THOUGHT]
+    text_events = [e for e in events if e.type == AgentEventType.TEXT]
+
+    # 50 thought chunks of "think " (300 chars) flush at ~200 chars -> 2 batched thought events
+    assert len(thought_events) == 2
+    assert "".join(e.text or "" for e in thought_events) == "think " * 50
+
+    # Text chunks separated by 220ms (>150ms) flush into 2 separate text events
+    assert len(text_events) == 2
+    assert [e.text for e in text_events] == ["Part 1. ", "Part 2."]
+
+    # Saved assistant message contains only TEXT, not THOUGHT
+    messages = await message_repo.list_by_thread(thread.id)
+    assert len(messages) == 1
+    assert messages[0].content == "Part 1. Part 2."

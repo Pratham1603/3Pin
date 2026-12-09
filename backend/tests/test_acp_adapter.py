@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 import shutil
 import sys
@@ -197,6 +198,79 @@ def test_parse_acp_notification_replay() -> None:
     assert tool_events[0].type == AgentEventType.TOOL_END
     assert tool_events[0].is_error is True
     assert tool_events[0].tool_output == "exit code 1"
+
+
+async def test_acp_adapter_denies_permission_without_hanging() -> None:
+    """Verify request_permission is denied immediately, emits DENIED tool_end, and finishes."""
+    adapter = AcpAdapter(make_fake_acp_config())
+    await adapter.start(
+        "Please edit [ask]",
+        os.getcwd(),
+        AgentSettings(timeout_seconds=10),
+        thread_id="t-perm",
+        run_id="r-perm",
+    )
+
+    events = await asyncio.wait_for(_collect_all(adapter), timeout=8.0)
+    denied = next(e for e in events if e.type == AgentEventType.TOOL_END)
+    assert denied.tool_name == "edit"
+    assert denied.is_error is True
+    assert denied.metadata.get("denied") is True
+    assert "denied" in (denied.tool_output or "").lower()
+
+    text = "".join(e.text or "" for e in events if e.type == AgentEventType.TEXT)
+    assert "Permission outcome: cancelled" in text
+    assert events[-1].type == AgentEventType.DONE
+    assert events[-1].is_error is False
+
+
+def _replay_fixture(filename: str) -> tuple[list, list[str]]:
+    path = Path(__file__).resolve().parent / "fixtures" / "acp" / filename
+    events = []
+    stop_reasons: list[str] = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        record = json.loads(line)
+        msg = record["message"]
+        if record["direction"] == "incoming" and msg.get("method") == "session/update":
+            events.extend(parse_acp_notification(msg, thread_id="t-replay", run_id="r-replay"))
+        elif record["direction"] == "incoming" and isinstance(msg.get("result"), dict):
+            if "stopReason" in msg["result"]:
+                stop_reasons.append(msg["result"]["stopReason"])
+    return events, stop_reasons
+
+
+def test_replay_opencode_text_fixture() -> None:
+    """Replay real OpenCode text-only ACP capture through the parser."""
+    events, stop_reasons = _replay_fixture("opencode_text.jsonl")
+    assert stop_reasons == ["end_turn"]
+    assert [e.type for e in events] == [AgentEventType.TEXT, AgentEventType.STATUS]
+    assert events[0].text == "Hi!"
+    assert events[1].metadata.get("kind") == "usage"
+
+
+def test_replay_opencode_tool_fixture() -> None:
+    """Replay real OpenCode read-only tool ACP capture through the parser."""
+    events, stop_reasons = _replay_fixture("opencode_tool.jsonl")
+    assert stop_reasons == ["end_turn"]
+    assert any(e.type == AgentEventType.TOOL_START and e.tool_name == "read" for e in events)
+    tool_end = next(e for e in events if e.type == AgentEventType.TOOL_END)
+    assert tool_end.tool_output == "# Sandbox"
+    assert tool_end.is_error is False
+
+    text = "".join(e.text or "" for e in events if e.type == AgentEventType.TEXT)
+    assert "README.md" in text
+
+
+def test_replay_opencode_permission_fixture() -> None:
+    """Replay real OpenCode edit ACP capture (thoughts, bash, read, edit, usage)."""
+    events, stop_reasons = _replay_fixture("opencode_permission.jsonl")
+    assert stop_reasons == ["end_turn"]
+    thoughts = [e for e in events if e.type == AgentEventType.THOUGHT]
+    assert len(thoughts) == 469
+    tool_starts = [e for e in events if e.type == AgentEventType.TOOL_START]
+    assert [t.tool_name for t in tool_starts] == ["bash", "read", "edit"]
+    tool_ends = [e for e in events if e.type == AgentEventType.TOOL_END]
+    assert any("Edit applied successfully." in (t.tool_output or "") for t in tool_ends)
 
 
 def test_registry_registers_acp_agent_entries() -> None:

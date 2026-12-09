@@ -12,10 +12,12 @@ from acp.schema import (
     AgentPlanUpdate,
     AgentThoughtChunk,
     ContentToolCallContent,
+    PermissionOption,
     PlanEntry,
     TextContentBlock,
     ToolCallProgress,
     ToolCallStart,
+    ToolCallUpdate,
 )
 
 
@@ -73,6 +75,30 @@ class FakeAcpAgent(Agent):
                 return PromptResponse(stop_reason="cancelled")
             except TimeoutError:
                 return PromptResponse(stop_reason="end_turn")
+
+        if "[ask]" in text:
+            perm_resp = await self._conn.request_permission(
+                session_id=session_id,
+                tool_call=ToolCallUpdate(
+                    tool_call_id="tc-ask",
+                    title="edit",
+                    name="edit",
+                    kind="edit",
+                    status="pending",
+                ),
+                options=[
+                    PermissionOption(option_id="allow", name="Allow once", kind="allow_once"),
+                    PermissionOption(option_id="reject", name="Reject", kind="reject_once"),
+                ],
+            )
+            outcome_name = getattr(perm_resp.outcome, "outcome", "unknown")
+            await self._conn.session_update(
+                session_id=session_id,
+                update=AgentMessageChunk(
+                    content=TextContentBlock(text=f"Permission outcome: {outcome_name}")
+                ),
+            )
+            return PromptResponse(stop_reason="end_turn")
 
         if "[plan]" in text:
             await self._conn.session_update(

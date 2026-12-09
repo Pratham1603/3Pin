@@ -32,42 +32,62 @@ def render_live_events(events: list[dict[str, Any]]) -> None:
         return
 
     text_chunks: list[str] = []
+    thought_chunks: list[str] = []
+
+    def _flush_thoughts() -> None:
+        if thought_chunks:
+            with st.expander("Thinking...", expanded=False):
+                st.markdown("".join(thought_chunks))
+            thought_chunks.clear()
+
+    def _flush_text() -> None:
+        if text_chunks:
+            st.markdown("".join(text_chunks))
+            text_chunks.clear()
+
     with st.container(border=True):
         for event in events:
             etype = event.get("type")
-            if etype == "status":
-                if text_chunks:
-                    st.markdown("".join(text_chunks))
-                    text_chunks.clear()
+            if etype == "thought":
+                _flush_text()
+                if event.get("text"):
+                    thought_chunks.append(event["text"])
+            elif etype == "status":
+                _flush_thoughts()
+                _flush_text()
                 st.caption(event.get("text") or "Working...")
             elif etype == "tool_start":
-                if text_chunks:
-                    st.markdown("".join(text_chunks))
-                    text_chunks.clear()
+                _flush_thoughts()
+                _flush_text()
                 tool_name = event.get("tool_name") or event.get("text") or "tool"
                 st.markdown(f"`TOOL` Running **{tool_name}**...")
             elif etype == "tool_end":
-                if text_chunks:
-                    st.markdown("".join(text_chunks))
-                    text_chunks.clear()
+                _flush_thoughts()
+                _flush_text()
                 tool_name = event.get("tool_name") or "tool"
                 output = event.get("tool_output") or ""
-                prefix = "ERROR" if event.get("is_error") else "OK"
+                meta = event.get("metadata") or {}
+                if meta.get("denied"):
+                    prefix = "DENIED"
+                elif event.get("is_error"):
+                    prefix = "ERROR"
+                else:
+                    prefix = "OK"
                 summary = f"`{prefix}` **{tool_name}**"
                 if output:
                     summary = f"{summary}: {output}"
                 st.markdown(summary)
             elif etype == "text":
+                _flush_thoughts()
                 if event.get("text"):
                     text_chunks.append(event["text"])
             elif etype == "error":
-                if text_chunks:
-                    st.markdown("".join(text_chunks))
-                    text_chunks.clear()
+                _flush_thoughts()
+                _flush_text()
                 st.error(event.get("text") or "Agent reported an error.")
 
-        if text_chunks:
-            st.markdown("".join(text_chunks))
+        _flush_thoughts()
+        _flush_text()
 
 
 def _append_new_events(

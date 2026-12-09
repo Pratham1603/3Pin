@@ -122,10 +122,10 @@ async def test_live_runner_streaming_cursor_stop_double_start_and_crash(tmp_path
         assert "Live test prompt" in msgs[0].content
 
         all_events = await runner.list_events(t1.id)
-        assert len(all_events) == 6
+        assert len(all_events) == 5
         assert all_events[0].id is not None
         tail_events = await runner.list_events(t1.id, after=all_events[1].id)
-        assert len(tail_events) == 4
+        assert len(tail_events) == 3
         assert await runner.list_events(t1.id, after=all_events[-1].id) == []
 
         # 2. Double-start rejected + clean stop
