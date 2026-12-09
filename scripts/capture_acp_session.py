@@ -49,18 +49,24 @@ class _CaptureClient(Client):
         options: list[Any],
         **kwargs: Any,
     ) -> RequestPermissionResponse:
-        tool_name = (
-            getattr(tool_call, "name", None)
-            or getattr(tool_call, "title", None)
-            or "permission"
+        tool_dump = (
+            tool_call.model_dump(by_alias=True, exclude_none=True)
+            if hasattr(tool_call, "model_dump")
+            else str(tool_call)
         )
-        offered = [
-            f"{getattr(opt, 'option_id', '')}:{getattr(opt, 'kind', '')}({getattr(opt, 'name', '')})"
+        options_dump = [
+            opt.model_dump(by_alias=True, exclude_none=True)
+            if hasattr(opt, "model_dump")
+            else str(opt)
             for opt in options
         ]
         response = RequestPermissionResponse(outcome=DeniedOutcome())
         print(
-            f"[request_permission] tool={tool_name} options={offered} -> response=cancelled",
+            "[request_permission]\n"
+            f"  session_id={session_id}\n"
+            f"  tool_call={json.dumps(tool_dump, ensure_ascii=False)}\n"
+            f"  options={json.dumps(options_dump, ensure_ascii=False)}\n"
+            f"  response={response.model_dump_json(by_alias=True, exclude_none=True)}",
             flush=True,
         )
         return response
@@ -107,6 +113,7 @@ async def capture_session(
     prompt: str,
     output_path: Path,
     timeout_seconds: float,
+    ask_permissions: bool = False,
 ) -> int:
     """Spawn the configured ACP agent, run one prompt, and write wire messages to JSONL."""
     registry = create_default_registry()
@@ -120,6 +127,8 @@ async def capture_session(
     executable = resolve_command(config.command)
     proc_env = dict(os.environ)
     proc_env.update(config.env)
+    if ask_permissions:
+        proc_env["OPENCODE_PERMISSION"] = '{"edit":"ask","bash":"ask"}'
 
     recorded: list[dict[str, Any]] = []
 
@@ -201,6 +210,11 @@ def parse_args() -> argparse.Namespace:
         default=120.0,
         help="Hard timeout in seconds (default: 120)",
     )
+    parser.add_argument(
+        "--ask-permissions",
+        action="store_true",
+        help='Set OPENCODE_PERMISSION={"edit":"ask","bash":"ask"} for this run',
+    )
     return parser.parse_args()
 
 
@@ -218,6 +232,7 @@ def main() -> None:
             prompt=args.prompt,
             output_path=output_path,
             timeout_seconds=args.timeout,
+            ask_permissions=args.ask_permissions,
         )
     )
 

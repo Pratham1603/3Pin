@@ -1,5 +1,6 @@
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator
+from typing import Literal
 
 from pydantic import BaseModel
 
@@ -42,3 +43,9 @@ class AgentAdapter(ABC):
     @abstractmethod
     async def stop(self) -> None:
         """Stop the active agent run cleanly."""
+
+    async def resolve_permission(
+        self, request_id: str, decision: Literal["approve", "decline"]
+    ) -> None:
+        """Resolve a pending permission request (for adapters supporting approvals)."""
+        raise NotImplementedError(f"{self.name} does not support interactive approvals")

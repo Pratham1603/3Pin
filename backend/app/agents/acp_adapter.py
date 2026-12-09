@@ -4,8 +4,10 @@ import json
 import os
 import shutil
 from collections.abc import AsyncIterator
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
+from uuid import uuid4
 
 from acp import (
     PROTOCOL_VERSION,
@@ -19,12 +21,14 @@ from acp.schema import (
     AgentMessageChunk,
     AgentPlanUpdate,
     AgentThoughtChunk,
+    AllowedOutcome,
     AvailableCommandsUpdate,
     ClientCapabilities,
     ContentToolCallContent,
     DeniedOutcome,
     FileEditToolCallContent,
     Implementation,
+    RequestPermissionRequest,
     SessionNotification,
     TerminalToolCallContent,
     TextContentBlock,
@@ -38,6 +42,14 @@ from backend.app.agents.base import AgentAdapter, AgentCapabilities
 from backend.app.models import AgentEvent, AgentEventType, AgentSettings
 
 
+class PermissionNotFoundError(LookupError):
+    """Raised when an approval request_id is unknown."""
+
+
+class PermissionAlreadyResolvedError(RuntimeError):
+    """Raised when an approval request_id has already been answered or expired."""
+
+
 class AcpAgentConfig(BaseModel):
     """Registry configuration for an ACP-compatible agent CLI."""
 
@@ -49,6 +61,7 @@ class AcpAgentConfig(BaseModel):
     capabilities: AgentCapabilities = Field(default_factory=AgentCapabilities)
     init_timeout_seconds: float = Field(default=15.0, gt=0)
     stop_timeout_seconds: float = Field(default=5.0, gt=0)
+    approval_timeout_seconds: float = Field(default=120.0, gt=0)
 
 
 def resolve_command(command: str) -> str:
@@ -236,6 +249,122 @@ def map_acp_update_to_events(
     return []
 
 
+def _extract_file_paths(tool_call: Any) -> list[str]:
+    """Collect unique file paths from toolCall locations, rawInput, and content."""
+    paths: list[str] = []
+
+    def _add(value: Any) -> None:
+        if isinstance(value, str) and value and value not in paths:
+            paths.append(value)
+
+    for loc in getattr(tool_call, "locations", None) or []:
+        _add(getattr(loc, "path", None))
+
+    raw_input = getattr(tool_call, "raw_input", None)
+    if isinstance(raw_input, dict):
+        for key in ("filePath", "path", "file", "targetFile"):
+            _add(raw_input.get(key))
+        files = raw_input.get("files")
+        if isinstance(files, list):
+            for entry in files:
+                _add(entry)
+
+    for item in getattr(tool_call, "content", None) or []:
+        if isinstance(item, FileEditToolCallContent):
+            _add(item.path)
+
+    return paths
+
+
+def build_permission_request_payload(
+    request_id: str,
+    tool_call: Any,
+    options: list[Any],
+) -> tuple[dict[str, Any], str, str]:
+    """Build normalized permission payload and extract allow_once/reject_once optionIds.
+
+    Only ``allow_once`` and ``reject_once`` options are exposed; ``allow_always``
+    is never offered or selected.
+    """
+    tool_call_id = getattr(tool_call, "tool_call_id", None)
+    tool_kind = getattr(tool_call, "kind", None)
+    title = (
+        getattr(tool_call, "title", None)
+        or getattr(tool_call, "name", None)
+        or "Tool action"
+    )
+    file_paths = _extract_file_paths(tool_call)
+    raw_input = getattr(tool_call, "raw_input", None)
+    command = raw_input.get("command") if isinstance(raw_input, dict) else None
+
+    if isinstance(command, str) and command.strip():
+        summary = command
+    elif file_paths:
+        summary = ", ".join(file_paths)
+    else:
+        summary = title
+
+    raw_details = (
+        tool_call.model_dump(by_alias=True, exclude_none=True)
+        if hasattr(tool_call, "model_dump")
+        else {}
+    )
+
+    allow_once_id = "once"
+    reject_once_id = "reject"
+    filtered_options: list[dict[str, str]] = []
+    for opt in options:
+        kind = getattr(opt, "kind", None)
+        option_id = getattr(opt, "option_id", None)
+        name = getattr(opt, "name", None) or str(option_id or kind or "")
+        if kind == "allow_once" and isinstance(option_id, str):
+            allow_once_id = option_id
+            filtered_options.append(
+                {"option_id": option_id, "kind": kind, "name": name}
+            )
+        elif kind == "reject_once" and isinstance(option_id, str):
+            reject_once_id = option_id
+            filtered_options.append(
+                {"option_id": option_id, "kind": kind, "name": name}
+            )
+
+    payload = {
+        "request_id": request_id,
+        "tool_call_id": tool_call_id,
+        "tool_kind": tool_kind,
+        "title": title,
+        "summary": summary,
+        "file_paths": file_paths,
+        "raw_details": raw_details,
+        "options": filtered_options,
+    }
+    return payload, allow_once_id, reject_once_id
+
+
+def parse_acp_permission_request(
+    raw: str | dict[str, Any],
+    *,
+    thread_id: str,
+    run_id: str,
+    request_id: str = "req-1",
+) -> AgentEvent:
+    """Parse a raw JSON-RPC `session/request_permission` message into an AgentEvent."""
+    data = json.loads(raw) if isinstance(raw, str) else raw
+    params = data.get("params", data) if isinstance(data, dict) else data
+    req = RequestPermissionRequest.model_validate(params)
+    payload, _, _ = build_permission_request_payload(
+        request_id, req.tool_call, req.options
+    )
+    return AgentEvent(
+        thread_id=thread_id,
+        run_id=run_id,
+        type=AgentEventType.PERMISSION_REQUEST,
+        tool_name=payload["title"],
+        text=payload["summary"],
+        metadata={"permission": payload},
+    )
+
+
 def parse_acp_notification(
     raw: str | dict[str, Any],
     *,
@@ -249,6 +378,16 @@ def parse_acp_notification(
     return map_acp_update_to_events(notification.update, thread_id=thread_id, run_id=run_id)
 
 
+@dataclass
+class _PendingPermission:
+    """In-flight permission request waiting for a user decision."""
+
+    future: asyncio.Future[Literal["approve", "decline"]]
+    allow_once_id: str
+    reject_once_id: str
+    title: str
+
+
 class _AdapterAcpClient(Client):
     """ACP Client callback receiver forwarding updates into the adapter queue."""
 
@@ -258,10 +397,18 @@ class _AdapterAcpClient(Client):
         *,
         thread_id: str,
         run_id: str,
+        supports_approvals: bool,
+        approval_timeout_seconds: float,
+        pending_permissions: dict[str, _PendingPermission],
+        resolved_permission_ids: set[str],
     ) -> None:
         self._queue = queue
         self._thread_id = thread_id
         self._run_id = run_id
+        self._supports_approvals = supports_approvals
+        self._approval_timeout_seconds = approval_timeout_seconds
+        self._pending_permissions = pending_permissions
+        self._resolved_permission_ids = resolved_permission_ids
 
     def on_connect(self, conn: Any) -> None:
         pass
@@ -277,29 +424,125 @@ class _AdapterAcpClient(Client):
         options: list[Any],
         **kwargs: Any,
     ) -> RequestPermissionResponse:
-        # Approvals are not wired yet; deny immediately so the agent never blocks on input.
-        tool_name = (
-            getattr(tool_call, "name", None)
-            or getattr(tool_call, "title", None)
-            or "permission"
+        request_id = uuid4().hex
+        payload, allow_once_id, reject_once_id = build_permission_request_payload(
+            request_id, tool_call, options
         )
-        tool_call_id = getattr(tool_call, "tool_call_id", None)
+        title = payload["title"]
+
+        if not self._supports_approvals:
+            await self._queue.put(
+                AgentEvent(
+                    thread_id=self._thread_id,
+                    run_id=self._run_id,
+                    type=AgentEventType.TOOL_END,
+                    tool_name=title,
+                    tool_output="Permission denied (approvals are not enabled).",
+                    text=f"Denied: {title}",
+                    is_error=True,
+                    metadata={
+                        "denied": True,
+                        "tool_call_id": payload["tool_call_id"],
+                    },
+                )
+            )
+            return RequestPermissionResponse(outcome=DeniedOutcome())
+
+        loop = asyncio.get_running_loop()
+        future: asyncio.Future[Literal["approve", "decline"]] = loop.create_future()
+        self._pending_permissions[request_id] = _PendingPermission(
+            future=future,
+            allow_once_id=allow_once_id,
+            reject_once_id=reject_once_id,
+            title=title,
+        )
+
         await self._queue.put(
             AgentEvent(
                 thread_id=self._thread_id,
                 run_id=self._run_id,
-                type=AgentEventType.TOOL_END,
-                tool_name=tool_name,
-                tool_output="Permission denied (approvals are not enabled).",
-                text=f"Denied: {tool_name}",
-                is_error=True,
-                metadata={
-                    "denied": True,
-                    "tool_call_id": tool_call_id,
-                },
+                type=AgentEventType.PERMISSION_REQUEST,
+                tool_name=title,
+                text=payload["summary"],
+                metadata={"permission": payload},
             )
         )
-        return RequestPermissionResponse(outcome=DeniedOutcome())
+
+        try:
+            decision = await asyncio.wait_for(
+                future, timeout=self._approval_timeout_seconds
+            )
+        except TimeoutError:
+            self._pending_permissions.pop(request_id, None)
+            self._resolved_permission_ids.add(request_id)
+            timeout_msg = (
+                f"Approval timed out after {self._approval_timeout_seconds:g}s; "
+                f"declined '{title}'."
+            )
+            await self._queue.put(
+                AgentEvent(
+                    thread_id=self._thread_id,
+                    run_id=self._run_id,
+                    type=AgentEventType.STATUS,
+                    text=timeout_msg,
+                    metadata={"request_id": request_id, "approval_timeout": True},
+                )
+            )
+            await self._queue.put(
+                AgentEvent(
+                    thread_id=self._thread_id,
+                    run_id=self._run_id,
+                    type=AgentEventType.TOOL_END,
+                    tool_name=title,
+                    tool_output=timeout_msg,
+                    is_error=True,
+                    metadata={
+                        "denied": True,
+                        "approval_timeout": True,
+                        "request_id": request_id,
+                        "tool_call_id": payload["tool_call_id"],
+                    },
+                )
+            )
+            return RequestPermissionResponse(
+                outcome=AllowedOutcome(option_id=reject_once_id)
+            )
+        except asyncio.CancelledError:
+            self._pending_permissions.pop(request_id, None)
+            self._resolved_permission_ids.add(request_id)
+            return RequestPermissionResponse(
+                outcome=AllowedOutcome(option_id=reject_once_id)
+            )
+
+        self._pending_permissions.pop(request_id, None)
+        self._resolved_permission_ids.add(request_id)
+
+        if decision == "approve":
+            await self._queue.put(
+                AgentEvent(
+                    thread_id=self._thread_id,
+                    run_id=self._run_id,
+                    type=AgentEventType.STATUS,
+                    text=f"Approved once: {payload['summary']}",
+                    metadata={"request_id": request_id, "decision": "approve"},
+                )
+            )
+            return RequestPermissionResponse(
+                outcome=AllowedOutcome(option_id=allow_once_id)
+            )
+
+        await self._queue.put(
+            AgentEvent(
+                thread_id=self._thread_id,
+                run_id=self._run_id,
+                type=AgentEventType.STATUS,
+                text=f"Declined: {payload['summary']}",
+                metadata={"request_id": request_id, "decision": "decline"},
+            )
+        )
+        return RequestPermissionResponse(
+            outcome=AllowedOutcome(option_id=reject_once_id)
+        )
 
     async def write_text_file(self, session_id: str, path: str, content: str, **kwargs: Any) -> Any:
         raise RequestError.method_not_found("fs/write_text_file")
@@ -337,6 +580,8 @@ class AcpAdapter(AgentAdapter):
         self._session_id: str | None = None
         self._stop_requested = False
         self._started = False
+        self._pending_permissions: dict[str, _PendingPermission] = {}
+        self._resolved_permission_ids: set[str] = set()
 
     async def start(
         self,
@@ -357,6 +602,8 @@ class AcpAdapter(AgentAdapter):
         self._session_id = None
         self._stop_requested = False
         self._started = True
+        self._pending_permissions.clear()
+        self._resolved_permission_ids.clear()
         self._task = asyncio.create_task(
             self._run_session(prompt=prompt, workspace=workspace, settings=settings, thread_id=thread_id, run_id=run_id)
         )
@@ -395,7 +642,15 @@ class AcpAdapter(AgentAdapter):
         try:
             executable = resolve_command(self._config.command)
             args = [*self._config.args, *settings.extra_args]
-            client = _AdapterAcpClient(self._queue, thread_id=thread_id, run_id=run_id)
+            client = _AdapterAcpClient(
+                self._queue,
+                thread_id=thread_id,
+                run_id=run_id,
+                supports_approvals=self.capabilities.supports_approvals,
+                approval_timeout_seconds=self._config.approval_timeout_seconds,
+                pending_permissions=self._pending_permissions,
+                resolved_permission_ids=self._resolved_permission_ids,
+            )
             proc_env = dict(os.environ)
             proc_env.update(self._config.env)
 
@@ -596,9 +851,32 @@ class AcpAdapter(AgentAdapter):
             with contextlib.suppress(asyncio.CancelledError):
                 await self._task
 
+    async def resolve_permission(
+        self, request_id: str, decision: Literal["approve", "decline"]
+    ) -> None:
+        """Resolve an in-flight ACP permission request Future."""
+        pending = self._pending_permissions.get(request_id)
+        if pending is None:
+            if request_id in self._resolved_permission_ids:
+                raise PermissionAlreadyResolvedError(
+                    f"Approval request already answered: {request_id}"
+                )
+            raise PermissionNotFoundError(f"Unknown approval request: {request_id}")
+        if pending.future.done():
+            raise PermissionAlreadyResolvedError(
+                f"Approval request already answered: {request_id}"
+            )
+        pending.future.set_result(decision)
+
     async def stop(self) -> None:
-        """Send ACP session/cancel and ensure the subprocess exits cleanly."""
+        """Reject any pending permission requests, send ACP cancel, and exit cleanly."""
         self._stop_requested = True
+        for req_id, pending in list(self._pending_permissions.items()):
+            self._pending_permissions.pop(req_id, None)
+            self._resolved_permission_ids.add(req_id)
+            if not pending.future.done():
+                pending.future.set_result("decline")
+
         await self._send_cancel()
 
         if self._task is None or self._task.done():

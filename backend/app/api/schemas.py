@@ -1,3 +1,5 @@
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 from backend.app.models import AgentEvent, AgentSettings, Message, Thread
@@ -56,3 +58,10 @@ class GitDiffResponse(BaseModel):
     diff: str = ""
     untracked_files: list[str] = Field(default_factory=list)
     truncated: bool = False
+
+
+class ApprovalDecisionRequest(BaseModel):
+    """Request payload to approve or decline a pending permission request."""
+
+    request_id: str = Field(min_length=1)
+    decision: Literal["approve", "decline"]

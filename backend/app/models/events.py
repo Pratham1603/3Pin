@@ -14,6 +14,7 @@ class AgentEventType(StrEnum):
     THOUGHT = "thought"
     TOOL_START = "tool_start"
     TOOL_END = "tool_end"
+    PERMISSION_REQUEST = "permission_request"
     STATUS = "status"
     ERROR = "error"
     DONE = "done"

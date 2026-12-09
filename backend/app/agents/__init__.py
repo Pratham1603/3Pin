@@ -1,8 +1,12 @@
 from backend.app.agents.acp_adapter import (
     AcpAdapter,
     AcpAgentConfig,
+    PermissionAlreadyResolvedError,
+    PermissionNotFoundError,
+    build_permission_request_payload,
     map_acp_update_to_events,
     parse_acp_notification,
+    parse_acp_permission_request,
     resolve_command,
 )
 from backend.app.agents.base import AgentAdapter, AgentCapabilities
@@ -22,9 +26,13 @@ __all__ = [
     "AgentInfo",
     "AgentRegistry",
     "FakeAdapter",
+    "PermissionAlreadyResolvedError",
+    "PermissionNotFoundError",
     "UnknownAgentError",
+    "build_permission_request_payload",
     "create_default_registry",
     "map_acp_update_to_events",
     "parse_acp_notification",
+    "parse_acp_permission_request",
     "resolve_command",
 ]

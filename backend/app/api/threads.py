@@ -2,6 +2,7 @@ from fastapi import APIRouter, HTTPException, Request, status
 
 from backend.app.agents import AgentRegistry, UnknownAgentError
 from backend.app.api.schemas import (
+    ApprovalDecisionRequest,
     CreateMessageRequest,
     CreateThreadRequest,
     RunStartedResponse,
@@ -13,6 +14,8 @@ from backend.app.db.repositories import MessageRepository, ThreadRepository
 from backend.app.models import Message, MessageRole, Thread, ThreadStatus
 from backend.app.services import (
     AgentRunner,
+    ApprovalAlreadyAnsweredError,
+    ApprovalNotFoundError,
     ThreadAlreadyRunningError,
     ThreadNotFoundError,
     WorkspaceValidationError,
@@ -199,3 +202,19 @@ async def stop_thread_run(thread_id: str, request: Request) -> Thread:
         return await runner.stop_run(thread_id)
     except ThreadNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+@router.post("/{thread_id}/approvals", response_model=Thread)
+async def submit_thread_approval(
+    thread_id: str, payload: ApprovalDecisionRequest, request: Request
+) -> Thread:
+    """Approve or decline a pending permission request for the active thread run."""
+    runner: AgentRunner = request.app.state.agent_runner
+    try:
+        return await runner.submit_approval(
+            thread_id, payload.request_id, payload.decision
+        )
+    except (ThreadNotFoundError, ApprovalNotFoundError) as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ApprovalAlreadyAnsweredError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc

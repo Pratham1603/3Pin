@@ -1,5 +1,6 @@
 from datetime import datetime, timezone
 from enum import StrEnum
+from typing import Any
 from uuid import uuid4
 
 from pydantic import BaseModel, Field
@@ -27,6 +28,19 @@ class AgentSettings(BaseModel):
     extra_args: list[str] = Field(default_factory=list)
 
 
+class PendingApproval(BaseModel):
+    """Pending permission request awaiting a user Approve or Decline click."""
+
+    request_id: str
+    tool_call_id: str | None = None
+    tool_kind: str | None = None
+    title: str
+    summary: str | None = None
+    file_paths: list[str] = Field(default_factory=list)
+    raw_details: dict[str, Any] = Field(default_factory=dict)
+    options: list[dict[str, str]] = Field(default_factory=list)
+
+
 class Thread(BaseModel):
     """Conversation thread bound to a workspace folder and an agent."""
 
@@ -37,6 +51,8 @@ class Thread(BaseModel):
     status: ThreadStatus = ThreadStatus.IDLE
     settings: AgentSettings = Field(default_factory=AgentSettings)
     active_run_id: str | None = None
+    awaiting_approval: bool = False
+    pending_approval: PendingApproval | None = None
     last_error: str | None = None
     created_at: datetime = Field(default_factory=utc_now)
     updated_at: datetime = Field(default_factory=utc_now)

@@ -1,10 +1,15 @@
 import asyncio
 import contextlib
 from dataclasses import dataclass
+from typing import Literal
 from uuid import uuid4
 
 from redis.asyncio import Redis
 
+from backend.app.agents.acp_adapter import (
+    PermissionAlreadyResolvedError,
+    PermissionNotFoundError,
+)
 from backend.app.agents.base import AgentAdapter
 from backend.app.agents.registry import AgentRegistry
 from backend.app.config import Settings
@@ -15,6 +20,7 @@ from backend.app.models import (
     AgentEventType,
     Message,
     MessageRole,
+    PendingApproval,
     Thread,
     ThreadStatus,
 )
@@ -29,6 +35,14 @@ class ThreadAlreadyRunningError(RuntimeError):
     """Raised when starting a run on a thread that already has an active task."""
 
 
+class ApprovalNotFoundError(LookupError):
+    """Raised when an approval request_id does not exist on the thread."""
+
+
+class ApprovalAlreadyAnsweredError(RuntimeError):
+    """Raised when an approval request_id was already answered or expired."""
+
+
 @dataclass
 class _ActiveRun:
     """In-memory handle for a currently executing thread task."""
@@ -37,6 +51,7 @@ class _ActiveRun:
     adapter: AgentAdapter
     task: asyncio.Task[None]
     stop_requested: bool = False
+    pending_request_id: str | None = None
 
 
 class AgentRunner:
@@ -62,6 +77,8 @@ class AgentRunner:
         self._chunk_flush_chars = chunk_flush_chars
         self._active_runs: dict[str, _ActiveRun] = {}
         self._locks: dict[str, asyncio.Lock] = {}
+        self._seen_request_ids: dict[str, set[str]] = {}
+        self._answered_request_ids: dict[str, set[str]] = {}
 
     def is_running(self, thread_id: str) -> bool:
         """Return True if the thread currently has an active in-process run."""
@@ -89,6 +106,8 @@ class AgentRunner:
                 thread_id,
                 status=ThreadStatus.RUNNING,
                 active_run_id=run_id,
+                awaiting_approval=False,
+                pending_approval=None,
                 last_error=None,
             )
             if updated is None:
@@ -127,7 +146,8 @@ class AgentRunner:
 
     async def _stream_adapter_events(
         self,
-        adapter: AgentAdapter,
+        thread_id: str,
+        active: _ActiveRun,
         text_parts: list[str],
         error_messages: list[str],
         state: dict[str, object],
@@ -147,7 +167,7 @@ class AgentRunner:
             pending_chars = 0
             await self._push_event(merged)
 
-        aiter = adapter.stream_events().__aiter__()
+        aiter = active.adapter.stream_events().__aiter__()
         next_task: asyncio.Task[AgentEvent] | None = None
         try:
             while True:
@@ -185,6 +205,34 @@ class AgentRunner:
                     continue
 
                 await _flush_pending()
+
+                if event.type == AgentEventType.PERMISSION_REQUEST:
+                    raw_perm = (event.metadata or {}).get("permission")
+                    if isinstance(raw_perm, dict):
+                        pending = PendingApproval.model_validate(raw_perm)
+                        active.pending_request_id = pending.request_id
+                        self._seen_request_ids.setdefault(thread_id, set()).add(
+                            pending.request_id
+                        )
+                        await self._thread_repo.update(
+                            thread_id,
+                            awaiting_approval=True,
+                            pending_approval=pending,
+                        )
+                elif (event.metadata or {}).get("approval_timeout"):
+                    timed_out_id = (event.metadata or {}).get("request_id")
+                    if isinstance(timed_out_id, str):
+                        self._answered_request_ids.setdefault(thread_id, set()).add(
+                            timed_out_id
+                        )
+                        if active.pending_request_id == timed_out_id:
+                            active.pending_request_id = None
+                    await self._thread_repo.update(
+                        thread_id,
+                        awaiting_approval=False,
+                        pending_approval=None,
+                    )
+
                 if event.type == AgentEventType.ERROR or event.is_error:
                     state["saw_error"] = True
                     if event.text:
@@ -230,7 +278,7 @@ class AgentRunner:
                 return
             await asyncio.wait_for(
                 self._stream_adapter_events(
-                    active.adapter, text_parts, error_messages, state
+                    thread.id, active, text_parts, error_messages, state
                 ),
                 timeout=timeout_budget,
             )
@@ -348,10 +396,18 @@ class AgentRunner:
                     )
                 )
 
+            if active.pending_request_id is not None:
+                self._answered_request_ids.setdefault(thread.id, set()).add(
+                    active.pending_request_id
+                )
+                active.pending_request_id = None
+
             await self._thread_repo.update(
                 thread.id,
                 status=final_status,
                 active_run_id=None,
+                awaiting_approval=False,
+                pending_approval=None,
                 last_error=last_error,
             )
 
@@ -361,6 +417,51 @@ class AgentRunner:
             if self._active_runs.get(thread.id) is active:
                 self._active_runs.pop(thread.id, None)
 
+    async def submit_approval(
+        self,
+        thread_id: str,
+        request_id: str,
+        decision: Literal["approve", "decline"],
+    ) -> Thread:
+        """Resolve a pending approval request for an active thread run."""
+        lock = self._locks.setdefault(thread_id, asyncio.Lock())
+        async with lock:
+            thread = await self._thread_repo.get(thread_id)
+            if thread is None:
+                raise ThreadNotFoundError(f"Thread not found: {thread_id}")
+
+            answered = self._answered_request_ids.setdefault(thread_id, set())
+            if request_id in answered:
+                raise ApprovalAlreadyAnsweredError(
+                    f"Approval request already answered: {request_id}"
+                )
+
+            active = self._active_runs.get(thread_id)
+            if active is None or active.pending_request_id != request_id:
+                if request_id in self._seen_request_ids.get(thread_id, set()):
+                    raise ApprovalAlreadyAnsweredError(
+                        f"Approval request already answered: {request_id}"
+                    )
+                raise ApprovalNotFoundError(f"Unknown approval request: {request_id}")
+
+            try:
+                await active.adapter.resolve_permission(request_id, decision)
+            except PermissionAlreadyResolvedError as exc:
+                answered.add(request_id)
+                active.pending_request_id = None
+                raise ApprovalAlreadyAnsweredError(str(exc)) from exc
+            except PermissionNotFoundError as exc:
+                raise ApprovalNotFoundError(str(exc)) from exc
+
+            answered.add(request_id)
+            active.pending_request_id = None
+            updated = await self._thread_repo.update(
+                thread_id,
+                awaiting_approval=False,
+                pending_approval=None,
+            )
+            return updated or thread
+
     async def stop_run(self, thread_id: str) -> Thread:
         """Stop an active run cleanly and update thread status to stopped."""
         thread = await self._thread_repo.get(thread_id)
@@ -369,14 +470,28 @@ class AgentRunner:
 
         active = self._active_runs.get(thread_id)
         if active is None:
-            if thread.status == ThreadStatus.RUNNING:
+            if thread.status == ThreadStatus.RUNNING or thread.awaiting_approval:
                 updated = await self._thread_repo.update(
-                    thread_id, status=ThreadStatus.STOPPED, active_run_id=None
+                    thread_id,
+                    status=ThreadStatus.STOPPED,
+                    active_run_id=None,
+                    awaiting_approval=False,
+                    pending_approval=None,
                 )
                 return updated or thread
             return thread
 
         active.stop_requested = True
+        if active.pending_request_id is not None:
+            self._answered_request_ids.setdefault(thread_id, set()).add(
+                active.pending_request_id
+            )
+            active.pending_request_id = None
+        await self._thread_repo.update(
+            thread_id,
+            awaiting_approval=False,
+            pending_approval=None,
+        )
         with contextlib.suppress(Exception):
             await active.adapter.stop()
 

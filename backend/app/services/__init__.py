@@ -1,5 +1,7 @@
 from backend.app.services.agent_runner import (
     AgentRunner,
+    ApprovalAlreadyAnsweredError,
+    ApprovalNotFoundError,
     ThreadAlreadyRunningError,
     ThreadNotFoundError,
 )
@@ -12,6 +14,8 @@ from backend.app.services.workspace import WorkspaceValidationError, validate_wo
 
 __all__ = [
     "AgentRunner",
+    "ApprovalAlreadyAnsweredError",
+    "ApprovalNotFoundError",
     "GitDiffResult",
     "GitUnavailableError",
     "ThreadAlreadyRunningError",

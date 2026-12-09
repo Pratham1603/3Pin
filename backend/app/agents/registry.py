@@ -114,10 +114,11 @@ def create_default_registry() -> AgentRegistry:
             display_name="OpenCode",
             command="opencode",
             args=["acp"],
+            env={"OPENCODE_PERMISSION": '{"edit":"ask","bash":"ask"}'},
             capabilities=AgentCapabilities(
                 supports_streaming=True,
                 supports_stop=True,
-                supports_approvals=False,
+                supports_approvals=True,
                 supports_model_selection=False,
                 supports_resume=False,
             ),

@@ -5,7 +5,7 @@ from pymongo.asynchronous.collection import AsyncCollection
 from pymongo.asynchronous.database import AsyncDatabase
 
 from backend.app.models.message import Message
-from backend.app.models.thread import AgentSettings, Thread, ThreadStatus, utc_now
+from backend.app.models.thread import AgentSettings, PendingApproval, Thread, ThreadStatus, utc_now
 
 
 class _Unset:
@@ -70,6 +70,8 @@ class ThreadRepository:
         status: ThreadStatus | None = None,
         settings: AgentSettings | None = None,
         active_run_id: str | None | _Unset = UNSET,
+        awaiting_approval: bool | None = None,
+        pending_approval: PendingApproval | None | _Unset = UNSET,
         last_error: str | None | _Unset = UNSET,
     ) -> Thread | None:
         """Update selected fields on a thread and return the updated model."""
@@ -86,6 +88,12 @@ class ThreadRepository:
             updates["settings"] = settings.model_dump()
         if not isinstance(active_run_id, _Unset):
             updates["active_run_id"] = active_run_id
+        if awaiting_approval is not None:
+            updates["awaiting_approval"] = awaiting_approval
+        if not isinstance(pending_approval, _Unset):
+            updates["pending_approval"] = (
+                pending_approval.model_dump() if pending_approval is not None else None
+            )
         if not isinstance(last_error, _Unset):
             updates["last_error"] = last_error
 
