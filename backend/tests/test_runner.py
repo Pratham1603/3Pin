@@ -1,0 +1,369 @@
+import asyncio
+from collections.abc import AsyncIterator
+from copy import deepcopy
+from pathlib import Path
+from typing import Any
+
+import pytest
+from pymongo import DESCENDING, ReturnDocument
+
+from backend.app.agents import AgentAdapter, AgentCapabilities, AgentRegistry, FakeAdapter
+from backend.app.config import Settings
+from backend.app.db.repositories import MessageRepository, ThreadRepository
+from backend.app.models import (
+    AgentEvent,
+    AgentEventType,
+    AgentSettings,
+    MessageRole,
+    Thread,
+    ThreadStatus,
+)
+from backend.app.services import (
+    AgentRunner,
+    ThreadAlreadyRunningError,
+    WorkspaceValidationError,
+    validate_workspace,
+)
+
+
+class _InMemoryCursor:
+    def __init__(self, docs: list[dict[str, Any]]) -> None:
+        self._docs = docs
+        self._sort_spec: list[tuple[str, int]] = []
+        self._limit_value: int | None = None
+
+    def sort(self, key_or_list: list[tuple[str, int]]) -> "_InMemoryCursor":
+        self._sort_spec = list(key_or_list)
+        return self
+
+    def limit(self, length: int) -> "_InMemoryCursor":
+        self._limit_value = length
+        return self
+
+    async def to_list(self, length: int | None = None) -> list[dict[str, Any]]:
+        result = list(self._docs)
+        for field, direction in reversed(self._sort_spec):
+            result.sort(key=lambda d: d[field], reverse=(direction == DESCENDING))
+        cap = self._limit_value if self._limit_value is not None else length
+        if cap is not None:
+            result = result[:cap]
+        return [deepcopy(doc) for doc in result]
+
+
+class _InMemoryCollection:
+    def __init__(self) -> None:
+        self.docs: dict[Any, dict[str, Any]] = {}
+
+    async def insert_one(self, doc: dict[str, Any]) -> None:
+        stored = deepcopy(doc)
+        self.docs[stored["_id"]] = stored
+
+    async def find_one(self, query: dict[str, Any]) -> dict[str, Any] | None:
+        for doc in self.docs.values():
+            if all(doc.get(k) == v for k, v in query.items()):
+                return deepcopy(doc)
+        return None
+
+    def find(self, query: dict[str, Any] | None = None) -> _InMemoryCursor:
+        query = query or {}
+        matched = [
+            deepcopy(doc)
+            for doc in self.docs.values()
+            if all(doc.get(k) == v for k, v in query.items())
+        ]
+        return _InMemoryCursor(matched)
+
+    async def find_one_and_update(
+        self,
+        query: dict[str, Any],
+        update: dict[str, Any],
+        return_document: ReturnDocument = ReturnDocument.BEFORE,
+    ) -> dict[str, Any] | None:
+        for doc_id, doc in self.docs.items():
+            if all(doc.get(k) == v for k, v in query.items()):
+                before = deepcopy(doc)
+                if "$set" in update:
+                    doc.update(deepcopy(update["$set"]))
+                self.docs[doc_id] = doc
+                return deepcopy(doc) if return_document == ReturnDocument.AFTER else before
+        return None
+
+
+class _InMemoryDatabase:
+    def __init__(self) -> None:
+        self.collections: dict[str, _InMemoryCollection] = {}
+
+    def __getitem__(self, name: str) -> _InMemoryCollection:
+        if name not in self.collections:
+            self.collections[name] = _InMemoryCollection()
+        return self.collections[name]
+
+
+class _InMemoryRedisStreams:
+    """Minimal in-memory Redis Streams double supporting XADD and XRANGE."""
+
+    def __init__(self) -> None:
+        self._streams: dict[str, list[tuple[str, dict[str, str]]]] = {}
+        self._seq = 0
+
+    async def xadd(
+        self,
+        name: str,
+        fields: dict[str, str],
+        maxlen: int | None = None,
+        approximate: bool = True,
+    ) -> str:
+        self._seq += 1
+        stream_id = f"1000-{self._seq}"
+        items = self._streams.setdefault(name, [])
+        items.append((stream_id, dict(fields)))
+        if maxlen is not None and len(items) > maxlen:
+            self._streams[name] = items[-maxlen:]
+        return stream_id
+
+    @staticmethod
+    def _parse_id(stream_id: str) -> tuple[int, int]:
+        ms, seq = stream_id.split("-")
+        return int(ms), int(seq)
+
+    async def xrange(
+        self,
+        name: str,
+        min: str = "-",
+        max: str = "+",
+        count: int | None = None,
+    ) -> list[tuple[str, dict[str, str]]]:
+        items = self._streams.get(name, [])
+        exclusive = min.startswith("(")
+        min_key = min[1:] if exclusive else min
+        result: list[tuple[str, dict[str, str]]] = []
+        for entry_id, fields in items:
+            if min_key != "-":
+                entry_tuple = self._parse_id(entry_id)
+                min_tuple = self._parse_id(min_key)
+                if exclusive and entry_tuple <= min_tuple:
+                    continue
+                if not exclusive and entry_tuple < min_tuple:
+                    continue
+            result.append((entry_id, dict(fields)))
+            if count is not None and len(result) >= count:
+                break
+        return result
+
+
+class _SlowFakeAdapter(FakeAdapter):
+    name = "slow-fake"
+    display_name = "Slow Fake"
+
+    def __init__(self) -> None:
+        super().__init__(step_delay=0.2)
+
+
+class _HangFakeAdapter(FakeAdapter):
+    name = "hang-fake"
+    display_name = "Hang Fake"
+
+    def __init__(self) -> None:
+        super().__init__(step_delay=5.0)
+
+
+class _CrashingAdapter(AgentAdapter):
+    name = "crash-fake"
+    display_name = "Crashing Fake"
+    capabilities = AgentCapabilities(supports_streaming=True, supports_stop=True)
+
+    async def start(
+        self,
+        prompt: str,
+        workspace: str,
+        settings: AgentSettings,
+        *,
+        thread_id: str = "default",
+        run_id: str = "default",
+    ) -> None:
+        self._thread_id = thread_id
+        self._run_id = run_id
+
+    async def stream_events(self) -> AsyncIterator[AgentEvent]:
+        yield AgentEvent(
+            thread_id=self._thread_id,
+            run_id=self._run_id,
+            type=AgentEventType.STATUS,
+            text="About to crash",
+        )
+        raise RuntimeError("Simulated adapter crash")
+
+    async def stop(self) -> None:
+        return None
+
+
+def _make_runner(
+    workspace: Path,
+    *,
+    extra_adapters: list[type[AgentAdapter]] | None = None,
+) -> tuple[AgentRunner, ThreadRepository, MessageRepository]:
+    db = _InMemoryDatabase()
+    thread_repo = ThreadRepository(db)  # type: ignore[arg-type]
+    message_repo = MessageRepository(db)  # type: ignore[arg-type]
+    redis = _InMemoryRedisStreams()
+    registry = AgentRegistry()
+    registry.register(FakeAdapter)
+    for cls in extra_adapters or []:
+        registry.register(cls)
+    settings = Settings(_env_file=None, allowed_workspace_roots=[str(workspace)])
+    runner = AgentRunner(
+        thread_repo=thread_repo,
+        message_repo=message_repo,
+        redis_client=redis,  # type: ignore[arg-type]
+        registry=registry,
+        settings=settings,
+    )
+    return runner, thread_repo, message_repo
+
+
+def test_validate_workspace_rules(tmp_path: Path) -> None:
+    """Verify workspace validation allows subdirectories and blocks escapes."""
+    allowed_root = tmp_path / "projects"
+    sub = allowed_root / "app1"
+    sub.mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+
+    assert validate_workspace(str(sub), [str(allowed_root)]) == sub.resolve()
+
+    with pytest.raises(WorkspaceValidationError):
+        validate_workspace(str(outside), [str(allowed_root)])
+
+    with pytest.raises(WorkspaceValidationError):
+        validate_workspace(str(allowed_root / "missing"), [str(allowed_root)])
+
+
+async def test_runner_streams_events_and_persists_assistant_message(tmp_path: Path) -> None:
+    """Verify FakeAdapter run streams to Redis, persists assistant Message, and returns to idle."""
+    runner, thread_repo, message_repo = _make_runner(tmp_path)
+    thread = await thread_repo.create(
+        Thread(id="t1", agent="fake", workspace=str(tmp_path))
+    )
+
+    run_id = await runner.start_run(thread.id, "Say hello")
+    await runner.wait_for_run(thread.id, timeout=5.0)
+
+    updated = await thread_repo.get(thread.id)
+    assert updated is not None
+    assert updated.status == ThreadStatus.IDLE
+    assert updated.active_run_id is None
+    assert updated.last_error is None
+
+    messages = await message_repo.list_by_thread(thread.id)
+    assert len(messages) == 1
+    assert messages[0].role == MessageRole.ASSISTANT
+    assert messages[0].run_id == run_id
+    assert "Say hello" in messages[0].content
+
+    events = await runner.list_events(thread.id)
+    assert [e.type for e in events] == [
+        AgentEventType.STATUS,
+        AgentEventType.TOOL_START,
+        AgentEventType.TOOL_END,
+        AgentEventType.TEXT,
+        AgentEventType.TEXT,
+        AgentEventType.DONE,
+    ]
+    first_id = events[0].id
+    assert first_id is not None
+
+    after_first = await runner.list_events(thread.id, after=first_id)
+    assert [e.type for e in after_first] == [
+        AgentEventType.TOOL_START,
+        AgentEventType.TOOL_END,
+        AgentEventType.TEXT,
+        AgentEventType.TEXT,
+        AgentEventType.DONE,
+    ]
+    assert await runner.list_events(thread.id, after=events[-1].id) == []
+
+
+async def test_runner_rejects_double_start(tmp_path: Path) -> None:
+    """Verify only one active run per thread is permitted."""
+    runner, thread_repo, _ = _make_runner(tmp_path, extra_adapters=[_SlowFakeAdapter])
+    thread = await thread_repo.create(
+        Thread(id="t-double", agent="slow-fake", workspace=str(tmp_path))
+    )
+
+    await runner.start_run(thread.id, "First prompt")
+    try:
+        with pytest.raises(ThreadAlreadyRunningError):
+            await runner.start_run(thread.id, "Second prompt")
+    finally:
+        await runner.stop_run(thread.id)
+
+
+async def test_runner_stop_cleanly_ends_run(tmp_path: Path) -> None:
+    """Verify stop_run() terminates the run and marks thread stopped."""
+    runner, thread_repo, _ = _make_runner(tmp_path, extra_adapters=[_SlowFakeAdapter])
+    thread = await thread_repo.create(
+        Thread(id="t-stop", agent="slow-fake", workspace=str(tmp_path))
+    )
+
+    await runner.start_run(thread.id, "Long run")
+    await asyncio.sleep(0.25)
+    stopped = await runner.stop_run(thread.id)
+
+    assert stopped.status == ThreadStatus.STOPPED
+    assert stopped.active_run_id is None
+    assert not runner.is_running(thread.id)
+
+    events = await runner.list_events(thread.id)
+    assert events[-1].type == AgentEventType.DONE
+    assert events[-1].metadata.get("stop_reason") == "stopped"
+
+
+async def test_runner_crashing_adapter_sets_error_status(tmp_path: Path) -> None:
+    """Verify an adapter crash emits error+done and sets thread status to error."""
+    runner, thread_repo, _ = _make_runner(tmp_path, extra_adapters=[_CrashingAdapter])
+    thread = await thread_repo.create(
+        Thread(id="t-crash", agent="crash-fake", workspace=str(tmp_path))
+    )
+
+    await runner.start_run(thread.id, "Crash please")
+    await runner.wait_for_run(thread.id, timeout=5.0)
+
+    updated = await thread_repo.get(thread.id)
+    assert updated is not None
+    assert updated.status == ThreadStatus.ERROR
+    assert updated.active_run_id is None
+    assert "Simulated adapter crash" in (updated.last_error or "")
+
+    events = await runner.list_events(thread.id)
+    assert [e.type for e in events] == [
+        AgentEventType.STATUS,
+        AgentEventType.ERROR,
+        AgentEventType.DONE,
+    ]
+    assert events[-1].is_error is True
+
+
+async def test_runner_timeout_sets_error_status(tmp_path: Path) -> None:
+    """Verify runner timeout stops the adapter and marks thread error."""
+    runner, thread_repo, _ = _make_runner(tmp_path, extra_adapters=[_HangFakeAdapter])
+    thread = await thread_repo.create(
+        Thread(
+            id="t-timeout",
+            agent="hang-fake",
+            workspace=str(tmp_path),
+            settings=AgentSettings(timeout_seconds=1),
+        )
+    )
+
+    await runner.start_run(thread.id, "Hang")
+    await runner.wait_for_run(thread.id, timeout=5.0)
+
+    updated = await thread_repo.get(thread.id)
+    assert updated is not None
+    assert updated.status == ThreadStatus.ERROR
+    assert "timed out" in (updated.last_error or "").lower()
+
+    events = await runner.list_events(thread.id)
+    assert any(e.type == AgentEventType.ERROR for e in events)
+    assert events[-1].type == AgentEventType.DONE
+    assert events[-1].is_error is True
