@@ -11,9 +11,17 @@ APP_PATH = str(Path(__file__).resolve().parents[2] / "ui" / "app.py")
 class _FakeApiClient:
     """In-memory mock matching AgentHubClient for Streamlit AppTest."""
 
-    def __init__(self, *, fail_on_load: bool = False, is_git_repo: bool = True) -> None:
+    def __init__(
+        self,
+        *,
+        fail_on_load: bool = False,
+        fail_status_code: int | None = None,
+        is_git_repo: bool = True,
+    ) -> None:
         self.fail_on_load = fail_on_load
+        self.fail_status_code = fail_status_code
         self.is_git_repo = is_git_repo
+        self.api_token: str | None = None
         self.agents: list[dict[str, Any]] = [
             {
                 "name": "fake",
@@ -41,8 +49,18 @@ class _FakeApiClient:
         self.approval_decisions: list[tuple[str, str, str]] = []
         self.pending_event_mode = "default"
 
+    def set_api_token(self, token: str | None) -> None:
+        self.api_token = token.strip() if token and token.strip() else None
+        if self.api_token == "valid-token":
+            self.fail_on_load = False
+
     def list_agents(self) -> list[dict[str, Any]]:
         if self.fail_on_load:
+            if self.fail_status_code == 401:
+                raise ApiClientError(
+                    "Authentication failed: missing or invalid API token.",
+                    status_code=401,
+                )
             raise ApiClientError("Cannot reach AgentHub backend at http://127.0.0.1:8000.")
         return self.agents
 
@@ -254,3 +272,22 @@ def test_streamlit_app_renders_approval_card_and_submits_decision() -> None:
     approve_btn.click().run()
     assert not at.exception
     assert fake_client.approval_decisions == [("t1", "req-ui-1", "approve")]
+
+
+def test_streamlit_app_prompts_for_token_on_401() -> None:
+    """Verify 401 shows friendly auth error and token input that reconnects cleanly."""
+    fake_client = _FakeApiClient(fail_on_load=True, fail_status_code=401)
+    at = AppTest.from_file(APP_PATH)
+    at.session_state["api_client"] = fake_client
+    at.run()
+
+    assert not at.exception
+    assert any("Authentication failed" in err.value for err in at.error)
+    assert len(at.text_input) == 1
+
+    at.text_input[0].set_value("valid-token").run()
+    connect_btn = next(btn for btn in at.button if btn.label == "Connect")
+    connect_btn.click().run()
+
+    assert not at.exception
+    assert any("Fix login bug" in h.value for h in at.header)

@@ -2,7 +2,7 @@ import json
 from functools import lru_cache
 from typing import Annotated
 
-from pydantic import field_validator
+from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
@@ -22,6 +22,15 @@ class Settings(BaseSettings):
     mongo_db: str = "agenthub"
     redis_url: str = "redis://127.0.0.1:6379/0"
     allowed_workspace_roots: Annotated[list[str], NoDecode] = ["."]
+    api_token: SecretStr | None = None
+
+    @field_validator("api_token", mode="before")
+    @classmethod
+    def parse_empty_api_token(cls, value: object) -> object:
+        """Treat blank API_TOKEN values as disabled (None)."""
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
 
     @field_validator("allowed_workspace_roots", mode="before")
     @classmethod

@@ -1,21 +1,42 @@
 # AgentHub
 
-A local-first web UI and FastAPI backend that controls multiple coding-agent CLIs from one interface using the **Agent Client Protocol (ACP)**.
+A local-first web UI and FastAPI control plane for driving multiple coding-agent CLIs from a single interface using the **Agent Client Protocol (ACP)**. AgentHub does not resell tokens or call model APIs itself—it spawns locally installed, already signed-in agent CLIs via `stdio` subprocesses.
 
-> **Safety Warning:** Coding agents can read, edit files, and run shell commands inside the thread's project folder.
+> **Safety Warning:** Coding agents can read files, edit files, and run shell commands inside the thread's project folder.
 > - OpenCode is launched with per-process `OPENCODE_PERMISSION={"edit":"ask","bash":"ask"}` (without modifying your global OpenCode config), so file edits and shell commands require an explicit **Approve** (`once`) or **Decline** (`reject`) click in the UI (never "always allow", and unanswered requests time out and decline after 120 seconds).
-> - Even with approvals enabled, always use **throwaway or version-controlled repos** and keep `ALLOWED_WORKSPACE_ROOTS` in `.env` as short and specific as possible (for example, `C:\Users\Pratham\agenthub-sandbox`).
+> - Even with approvals enabled, always use **throwaway or version-controlled repos**, keep `ALLOWED_WORKSPACE_ROOTS` in `.env` as short and specific as possible (for example, `C:\Users\Pratham\agenthub-sandbox`), and bind the backend to `127.0.0.1`.
+
+---
+
+## Architecture
+
+```
+Streamlit UI (ui/app.py)
+   │  REST + 1s st.fragment cursor polling (after=<last_id>)
+   ▼
+FastAPI Backend (backend/app/main.py)  [optional Bearer auth via API_TOKEN]
+   ├── MongoDB (PyMongo AsyncMongoClient)  ──► threads, messages, pending approvals
+   ├── Redis Streams                       ──► live AgentEvent stream (thread:{id}:events)
+   ├── AgentRunner                         ──► 1 task/thread, chunk batching, stop/timeout
+   ├── GitService                          ──► read-only git diff & untracked files
+   └── AgentAdapter / AcpAdapter           ──► subprocesses (shell=False) in workspace
+```
+
+---
 
 ## Prerequisites
 
 - Python 3.11+
 - [`uv`](https://docs.astral.sh/uv/)
+- Git
 - Docker & Docker Compose (for MongoDB and Redis)
-- Node.js / `npx` (optional, if running npm-distributed ACP agents)
+- At least one ACP-compatible coding CLI installed and signed in (for example, OpenCode `1.19.6`), or use the built-in `FakeAgent` for local development.
+
+---
 
 ## Setup
 
-1. Copy `.env.example` to `.env` and adjust settings if needed:
+1. Copy `.env.example` to `.env` and configure your allowed workspace roots:
    ```bash
    cp .env.example .env
    ```
@@ -23,14 +44,33 @@ A local-first web UI and FastAPI backend that controls multiple coding-agent CLI
    ```bash
    uv sync
    ```
-3. Start MongoDB and Redis (bound to `127.0.0.1`):
+3. Start MongoDB and Redis (bound strictly to `127.0.0.1`):
    ```bash
    docker compose up -d
    ```
 
+---
+
+## Environment Variables
+
+| Variable | Default | Description |
+|---|---|---|
+| `APP_NAME` | `AgentHub` | FastAPI application title. |
+| `HOST` | `127.0.0.1` | Bind address for the FastAPI server. |
+| `PORT` | `8000` | Port for the FastAPI server. |
+| `MONGO_URI` | `mongodb://127.0.0.1:27017` | MongoDB connection URI. |
+| `MONGO_DB` | `agenthub` | MongoDB database name. |
+| `REDIS_URL` | `redis://127.0.0.1:6379/0` | Redis connection URL for live event streams. |
+| `ALLOWED_WORKSPACE_ROOTS` | `.` | Comma-separated or JSON list of allowed root directories for thread workspaces and git diffs. |
+| `API_TOKEN` | *(empty / off)* | Optional single bearer token (`Authorization: Bearer <token>`). Off by default for local use. Leave `/health` open. |
+| `AGENTHUB_API_URL` | `http://127.0.0.1:8000` | Backend base URL used by the Streamlit UI. |
+| `AGENTHUB_API_TOKEN` | *(empty)* | Bearer token sent by the Streamlit UI when `API_TOKEN` is enabled on the backend. |
+
+---
+
 ## Run the App
 
-1. **Terminal 1 — Start the FastAPI backend** (bound to `127.0.0.1:8000`):
+1. **Terminal 1 — Start the FastAPI backend:**
    ```bash
    uv run uvicorn backend.app.main:app --host 127.0.0.1 --port 8000
    ```
@@ -39,18 +79,15 @@ A local-first web UI and FastAPI backend that controls multiple coding-agent CLI
    curl http://127.0.0.1:8000/health
    ```
 
-2. **Terminal 2 — Start the Streamlit UI**:
+2. **Terminal 2 — Start the Streamlit UI:**
    ```bash
    uv run streamlit run ui/app.py
    ```
    Open [http://localhost:8501](http://localhost:8501) in your browser.
 
-3. **Run tests**:
-   ```bash
-   uv run pytest -v
-   ```
+---
 
-## Add OpenCode
+## OpenCode Setup
 
 AgentHub registers **OpenCode (`1.19.6`)** in [registry.py](backend/app/agents/registry.py) using `opencode acp`:
 
@@ -61,15 +98,17 @@ AgentHub registers **OpenCode (`1.19.6`)** in [registry.py](backend/app/agents/r
    ```
    *(Sign in from your own terminal with `opencode auth login` if you have not already.)*
 2. Add your sandbox folder to `ALLOWED_WORKSPACE_ROOTS` in `.env` (for example, `ALLOWED_WORKSPACE_ROOTS=.,C:\Users\Pratham\agenthub-sandbox`).
-3. **Permissions (Approvals):** AgentHub configures OpenCode per-process with `OPENCODE_PERMISSION={"edit":"ask","bash":"ask"}` in [registry.py](backend/app/agents/registry.py), leaving your global OpenCode config untouched. Every `edit` or `bash` call prompts an interactive **Approve** (`once`) / **Decline** (`reject`) card in the Chat tab (with a 120-second default timeout that auto-declines).
+3. **Permissions (Approvals):** AgentHub configures OpenCode per-process with `OPENCODE_PERMISSION={"edit":"ask","bash":"ask"}`, leaving your global `~/.config/opencode/` untouched. Every `edit` or `bash` call prompts an interactive **Approve** (`once`) / **Decline** (`reject`) card in the Chat tab (with a 120-second default timeout that auto-declines).
 
-## Adding a New ACP Agent via the Registry
+---
 
-AgentHub uses one generic [AcpAdapter](backend/app/agents/acp_adapter.py) built on the official `agent-client-protocol` Python SDK. Individual agents require **zero** agent-specific branches in the adapter—each agent is just an `AcpAgentConfig` entry registered in [registry.py](backend/app/agents/registry.py).
+## Adding a New Adapter
+
+### Option A: Add an ACP-Compatible CLI via the Registry (Recommended)
+AgentHub uses one generic [AcpAdapter](backend/app/agents/acp_adapter.py) built on the official `agent-client-protocol` Python SDK. Individual ACP agents require **zero** agent-specific branches in the adapter.
 
 1. Confirm the CLI's exact ACP command and flags by running `<cli> --help` locally.
-2. Add an `AcpAgentConfig` entry in `create_default_registry()` inside `backend/app/agents/registry.py`:
-
+2. Add an `AcpAgentConfig` entry in `create_default_registry()` inside [registry.py](backend/app/agents/registry.py):
    ```python
    from backend.app.agents.acp_adapter import AcpAgentConfig
    from backend.app.agents.base import AgentCapabilities
@@ -90,5 +129,35 @@ AgentHub uses one generic [AcpAdapter](backend/app/agents/acp_adapter.py) built 
        )
    )
    ```
+3. Declare only the capabilities the CLI really supports. The runner, API, and UI inspect `capabilities` and `GET /agents` rather than branching on agent IDs.
 
-3. Declare only the capabilities the agent actually supports (`supports_streaming`, `supports_stop`, etc.). The rest of the application reads `capabilities` and `registry.list_agents()` rather than branching on agent IDs.
+### Option B: Custom Non-ACP Subprocess Adapter
+1. Subclass `AgentAdapter` in `backend/app/agents/` and implement `start(prompt, workspace, settings, *, thread_id, run_id)`, `stream_events()`, and `stop()` (always spawning subprocesses without `shell=True`).
+2. Register the class via `registry.register(MyAdapter)` in `create_default_registry()`.
+
+---
+
+## Tests
+
+Run the full test suite (unit tests + live MongoDB/Redis integration tests when Docker is up):
+
+```bash
+uv run pytest -v
+```
+
+Test coverage across the codebase:
+- **Models & Repositories:** [test_models.py](backend/tests/test_models.py), [test_repositories.py](backend/tests/test_repositories.py)
+- **Health, Config & Auth:** [test_health.py](backend/tests/test_health.py), [test_auth.py](backend/tests/test_auth.py)
+- **Adapters & Fixture Replays:** [test_fake_adapter.py](backend/tests/test_fake_adapter.py), [test_acp_adapter.py](backend/tests/test_acp_adapter.py) (replaying real OpenCode captures for text, read-only tools, edits, and `session/request_permission` approve/reject, plus `fake_acp_agent.py` subprocess tests for streaming, stop, crash, timeout, and sequential approvals)
+- **Runner & Git Diff:** [test_runner.py](backend/tests/test_runner.py), [test_runner_integration.py](backend/tests/test_runner_integration.py), [test_git_service.py](backend/tests/test_git_service.py)
+- **REST API & Streamlit UI:** [test_api.py](backend/tests/test_api.py), [test_api_integration.py](backend/tests/test_api_integration.py), [test_api_client.py](backend/tests/test_api_client.py), [test_ui_app.py](backend/tests/test_ui_app.py)
+
+---
+
+## Future Upgrades
+
+- **Approvals flow:** Interactive per-tool `Approve` (`once`) / `Decline` (`reject`) is live for OpenCode; future upgrades can add diff previews inside edit approval cards, session-scoped read-only allowlists, and `supports_approvals` support across additional CLIs.
+- **Git worktrees per thread:** Allocate an isolated `git worktree` and branch per thread so multiple concurrent threads can edit the same repository without file conflicts.
+- **Docker per task:** Run each agent subprocess inside an ephemeral container with only the thread's workspace bind-mounted for stronger filesystem and network isolation.
+- **Mini agent:** Add a small built-in Python agent loop for lightweight local tasks when no external CLI is needed.
+- **More adapters:** Register Gemini CLI, Codex CLI, Claude Code, or other ACP-compliant CLIs once installed and inspected via `<cli> --help`.

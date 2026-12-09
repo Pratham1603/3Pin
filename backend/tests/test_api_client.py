@@ -71,13 +71,15 @@ def test_api_client_success_endpoints() -> None:
 @pytest.mark.parametrize(
     ("status_code", "detail", "expected"),
     [
+        (401, "Missing or invalid Bearer token.", "Authentication failed"),
         (404, "Thread not found: x", "Thread not found: x"),
         (409, "Thread is already running", "Thread is already running"),
         (422, "Invalid workspace path", "Invalid workspace path"),
+        (503, "git executable was not found", "git executable was not found"),
     ],
 )
 def test_api_client_maps_http_errors(status_code: int, detail: str, expected: str) -> None:
-    """Verify 404/409/422 errors produce clean ApiClientError messages."""
+    """Verify HTTP error statuses produce clean ApiClientError messages."""
 
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(status_code, json={"detail": detail})
@@ -88,6 +90,23 @@ def test_api_client_maps_http_errors(status_code: int, detail: str, expected: st
 
     assert exc_info.value.status_code == status_code
     assert expected in exc_info.value.message
+
+
+def test_api_client_sends_bearer_token_when_configured() -> None:
+    """Verify AgentHubClient attaches Authorization: Bearer when api_token is set."""
+    captured_auth: list[str | None] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured_auth.append(request.headers.get("Authorization"))
+        return httpx.Response(200, json=[])
+
+    raw = httpx.Client(transport=httpx.MockTransport(handler), base_url="http://127.0.0.1:8000")
+    client = AgentHubClient(base_url="http://127.0.0.1:8000", api_token="tok-123", client=raw)
+    client.list_threads()
+    client.set_api_token(None)
+    client.list_threads()
+
+    assert captured_auth == ["Bearer tok-123", None]
 
 
 def test_api_client_maps_connection_and_timeout_errors() -> None:

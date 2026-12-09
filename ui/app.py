@@ -38,7 +38,12 @@ def main() -> None:
         threads = client.list_threads()
     except ApiClientError as exc:
         st.error(exc.message)
-        if st.button("Retry"):
+        if exc.status_code == 401:
+            token_val = st.text_input("API Token", type="password", key="auth_token_input")
+            if st.button("Connect"):
+                client.set_api_token(token_val)
+                st.rerun()
+        elif st.button("Retry"):
             st.rerun()
         return
 
@@ -59,7 +64,13 @@ def main() -> None:
     render_sidebar(client, agents, threads, active_thread)
 
     if st.session_state.get("ui_error"):
-        st.error(st.session_state.ui_error)
+        err_col, dismiss_col = st.columns([8, 1])
+        with err_col:
+            st.error(st.session_state.ui_error)
+        with dismiss_col:
+            if st.button("Dismiss", key="dismiss_ui_error"):
+                st.session_state.ui_error = None
+                st.rerun()
 
     if active_thread is None:
         st.title("AgentHub")

@@ -20,17 +20,24 @@ class AgentHubClient:
         self,
         base_url: str | None = None,
         *,
+        api_token: str | None = None,
         timeout: float = 10.0,
         client: httpx.Client | None = None,
     ) -> None:
         resolved_url = base_url or os.environ.get("AGENTHUB_API_URL", "http://127.0.0.1:8000")
         self.base_url = resolved_url.rstrip("/")
+        raw_token = api_token if api_token is not None else os.environ.get("AGENTHUB_API_TOKEN", "")
+        self.api_token: str | None = raw_token.strip() or None
         self._owns_client = client is None
         self._client = client or httpx.Client(
             base_url=self.base_url,
             timeout=timeout,
             trust_env=False,
         )
+
+    def set_api_token(self, token: str | None) -> None:
+        """Update the Bearer token sent on subsequent backend requests."""
+        self.api_token = token.strip() if token and token.strip() else None
 
     def close(self) -> None:
         """Close the underlying httpx Client if owned by this instance."""
@@ -49,12 +56,21 @@ class AgentHubClient:
             detail = None
 
         code = response.status_code
+        if code == 401:
+            return (
+                "Authentication failed: missing or invalid API token. "
+                "Set AGENTHUB_API_TOKEN or enter the token."
+            )
+        if code == 403:
+            return detail or "Access forbidden by the AgentHub backend."
         if code == 404:
-            return detail or "Requested thread was not found."
+            return detail or "Requested resource was not found."
         if code == 409:
-            return detail or "Action not allowed while a run is in progress."
+            return detail or "Action not allowed while a run or approval is active."
         if code == 422:
             return detail or "Invalid agent or workspace path."
+        if code == 503:
+            return detail or "Backend dependency (MongoDB, Redis, or Git) is unavailable."
         return detail or f"Server returned HTTP {code}."
 
     def _request(
@@ -66,8 +82,13 @@ class AgentHubClient:
         params: dict[str, Any] | None = None,
     ) -> Any:
         """Execute an HTTP request and map transport/HTTP failures to ApiClientError."""
+        headers = (
+            {"Authorization": f"Bearer {self.api_token}"} if self.api_token else None
+        )
         try:
-            response = self._client.request(method, path, json=json_body, params=params)
+            response = self._client.request(
+                method, path, json=json_body, params=params, headers=headers
+            )
         except httpx.ConnectError as exc:
             raise ApiClientError(
                 f"Cannot reach AgentHub backend at {self.base_url}. Is FastAPI running?"

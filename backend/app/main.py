@@ -2,10 +2,11 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 from typing import Any
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 
 from backend.app.agents import AgentRegistry, create_default_registry
 from backend.app.api.agents import router as agents_router
+from backend.app.api.auth import require_api_token
 from backend.app.api.diff import router as diff_router
 from backend.app.api.events import router as events_router
 from backend.app.api.health import router as health_router
@@ -83,11 +84,12 @@ def create_app(
     if redis_client is not None:
         app.state.redis_client = redis_client
 
+    auth_deps = [Depends(require_api_token)]
     app.include_router(health_router)
-    app.include_router(agents_router)
-    app.include_router(threads_router)
-    app.include_router(events_router)
-    app.include_router(diff_router)
+    app.include_router(agents_router, dependencies=auth_deps)
+    app.include_router(threads_router, dependencies=auth_deps)
+    app.include_router(events_router, dependencies=auth_deps)
+    app.include_router(diff_router, dependencies=auth_deps)
     return app
 
 
