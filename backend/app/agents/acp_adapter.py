@@ -134,6 +134,7 @@ def map_acp_update_to_events(
     *,
     thread_id: str,
     run_id: str,
+    rejected_tool_call_ids: set[str] | None = None,
 ) -> list[AgentEvent]:
     """Map one ACP session/update payload to zero or more AgentEvent objects."""
     if isinstance(update, AvailableCommandsUpdate):
@@ -195,6 +196,29 @@ def map_acp_update_to_events(
 
     if isinstance(update, ToolCallProgress):
         if update.status in ("completed", "failed"):
+            is_rejected = (
+                update.status == "failed"
+                and rejected_tool_call_ids is not None
+                and update.tool_call_id in rejected_tool_call_ids
+            )
+            if is_rejected:
+                tool_label = update.name or update.title or "tool"
+                return [
+                    AgentEvent(
+                        thread_id=thread_id,
+                        run_id=run_id,
+                        type=AgentEventType.TOOL_END,
+                        tool_name=tool_label,
+                        tool_output="Declined by you",
+                        text=f"Declined: {tool_label}",
+                        is_error=False,
+                        metadata={
+                            "tool_call_id": update.tool_call_id,
+                            "status": update.status,
+                            "denied": True,
+                        },
+                    )
+                ]
             return [
                 AgentEvent(
                     thread_id=thread_id,
@@ -370,12 +394,18 @@ def parse_acp_notification(
     *,
     thread_id: str,
     run_id: str,
+    rejected_tool_call_ids: set[str] | None = None,
 ) -> list[AgentEvent]:
     """Parse a raw JSON-RPC `session/update` message or params dict into AgentEvents."""
     data = json.loads(raw) if isinstance(raw, str) else raw
     params = data.get("params", data) if isinstance(data, dict) else data
     notification = SessionNotification.model_validate(params)
-    return map_acp_update_to_events(notification.update, thread_id=thread_id, run_id=run_id)
+    return map_acp_update_to_events(
+        notification.update,
+        thread_id=thread_id,
+        run_id=run_id,
+        rejected_tool_call_ids=rejected_tool_call_ids,
+    )
 
 
 @dataclass
@@ -409,12 +439,18 @@ class _AdapterAcpClient(Client):
         self._approval_timeout_seconds = approval_timeout_seconds
         self._pending_permissions = pending_permissions
         self._resolved_permission_ids = resolved_permission_ids
+        self._rejected_tool_call_ids: set[str] = set()
 
     def on_connect(self, conn: Any) -> None:
         pass
 
     async def session_update(self, session_id: str, update: Any, **kwargs: Any) -> None:
-        for event in map_acp_update_to_events(update, thread_id=self._thread_id, run_id=self._run_id):
+        for event in map_acp_update_to_events(
+            update,
+            thread_id=self._thread_id,
+            run_id=self._run_id,
+            rejected_tool_call_ids=self._rejected_tool_call_ids,
+        ):
             await self._queue.put(event)
 
     async def request_permission(
@@ -429,8 +465,11 @@ class _AdapterAcpClient(Client):
             request_id, tool_call, options
         )
         title = payload["title"]
+        tool_call_id = payload["tool_call_id"]
 
         if not self._supports_approvals:
+            if isinstance(tool_call_id, str) and tool_call_id:
+                self._rejected_tool_call_ids.add(tool_call_id)
             await self._queue.put(
                 AgentEvent(
                     thread_id=self._thread_id,
@@ -439,10 +478,10 @@ class _AdapterAcpClient(Client):
                     tool_name=title,
                     tool_output="Permission denied (approvals are not enabled).",
                     text=f"Denied: {title}",
-                    is_error=True,
+                    is_error=False,
                     metadata={
                         "denied": True,
-                        "tool_call_id": payload["tool_call_id"],
+                        "tool_call_id": tool_call_id,
                     },
                 )
             )
@@ -475,6 +514,8 @@ class _AdapterAcpClient(Client):
         except TimeoutError:
             self._pending_permissions.pop(request_id, None)
             self._resolved_permission_ids.add(request_id)
+            if isinstance(tool_call_id, str) and tool_call_id:
+                self._rejected_tool_call_ids.add(tool_call_id)
             timeout_msg = (
                 f"Approval timed out after {self._approval_timeout_seconds:g}s; "
                 f"declined '{title}'."
@@ -495,12 +536,12 @@ class _AdapterAcpClient(Client):
                     type=AgentEventType.TOOL_END,
                     tool_name=title,
                     tool_output=timeout_msg,
-                    is_error=True,
+                    is_error=False,
                     metadata={
                         "denied": True,
                         "approval_timeout": True,
                         "request_id": request_id,
-                        "tool_call_id": payload["tool_call_id"],
+                        "tool_call_id": tool_call_id,
                     },
                 )
             )
@@ -510,6 +551,8 @@ class _AdapterAcpClient(Client):
         except asyncio.CancelledError:
             self._pending_permissions.pop(request_id, None)
             self._resolved_permission_ids.add(request_id)
+            if isinstance(tool_call_id, str) and tool_call_id:
+                self._rejected_tool_call_ids.add(tool_call_id)
             return RequestPermissionResponse(
                 outcome=AllowedOutcome(option_id=reject_once_id)
             )
@@ -531,12 +574,14 @@ class _AdapterAcpClient(Client):
                 outcome=AllowedOutcome(option_id=allow_once_id)
             )
 
+        if isinstance(tool_call_id, str) and tool_call_id:
+            self._rejected_tool_call_ids.add(tool_call_id)
         await self._queue.put(
             AgentEvent(
                 thread_id=self._thread_id,
                 run_id=self._run_id,
                 type=AgentEventType.STATUS,
-                text=f"Declined: {payload['summary']}",
+                text=f"Declined by you: {payload['summary']}",
                 metadata={"request_id": request_id, "decision": "decline"},
             )
         )

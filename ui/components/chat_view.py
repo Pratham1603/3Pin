@@ -70,7 +70,9 @@ def render_live_events(events: list[dict[str, Any]]) -> None:
                 output = event.get("tool_output") or ""
                 meta = event.get("metadata") or {}
                 if meta.get("denied"):
-                    prefix = "DENIED"
+                    prefix = "DECLINED"
+                    if not output:
+                        output = "Declined by you"
                 elif event.get("is_error"):
                     prefix = "ERROR"
                 else:

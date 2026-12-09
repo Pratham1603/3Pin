@@ -223,7 +223,7 @@ async def test_acp_adapter_denies_permission_without_hanging() -> None:
     events = await asyncio.wait_for(_collect_all(adapter), timeout=8.0)
     denied = next(e for e in events if e.type == AgentEventType.TOOL_END)
     assert denied.tool_name == "Get-ChildItem README.md"
-    assert denied.is_error is True
+    assert denied.is_error is False
     assert denied.metadata.get("denied") is True
     assert "denied" in (denied.tool_output or "").lower()
 
@@ -287,7 +287,8 @@ async def test_acp_adapter_approval_timeout_declines_cleanly() -> None:
 
     events = await asyncio.wait_for(_collect_all(adapter), timeout=8.0)
     timed_out = next(e for e in events if e.type == AgentEventType.TOOL_END)
-    assert timed_out.is_error is True
+    assert timed_out.is_error is False
+    assert timed_out.metadata.get("denied") is True
     assert timed_out.metadata.get("approval_timeout") is True
     text = "".join(e.text or "" for e in events if e.type == AgentEventType.TEXT)
     assert "Permission outcome: selected option=reject" in text

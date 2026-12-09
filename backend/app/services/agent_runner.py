@@ -233,7 +233,14 @@ class AgentRunner:
                         pending_approval=None,
                     )
 
-                if event.type == AgentEventType.ERROR or event.is_error:
+                meta = event.metadata or {}
+                if meta.get("denied"):
+                    declined = state.setdefault("declined_tools", [])
+                    if isinstance(declined, list):
+                        declined.append(event.tool_name or event.text or "action")
+                if event.type == AgentEventType.ERROR or (
+                    event.is_error and not meta.get("denied")
+                ):
                     state["saw_error"] = True
                     if event.text:
                         error_messages.append(event.text)
@@ -385,6 +392,17 @@ class AgentRunner:
                 )
 
             assistant_text = "".join(text_parts)
+            declined_tools = state.get("declined_tools") or []
+            if (
+                not assistant_text
+                and isinstance(declined_tools, list)
+                and declined_tools
+                and not active.stop_requested
+                and not bool(state["saw_error"])
+            ):
+                tools_summary = ", ".join(dict.fromkeys(str(t) for t in declined_tools))
+                assistant_text = f"Declined by you ({tools_summary})."
+
             if assistant_text:
                 await self._message_repo.append(
                     Message(

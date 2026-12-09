@@ -217,9 +217,9 @@ def test_streamlit_app_creates_thread_and_submits_message() -> None:
     assert fake_client.sent_messages == [("t2", "Build tests")]
     # Thread is now running, so Stop button is visible
     assert any(btn.label == "Stop" for btn in at.button)
-    # Collapsed Thinking expander and DENIED tool result render cleanly
+    # Collapsed Thinking expander and DECLINED tool result render cleanly
     assert any(exp.label == "Thinking..." and exp.proto.expanded is False for exp in at.expander)
-    assert any("DENIED" in md.value and "edit" in md.value for md in at.markdown)
+    assert any("DECLINED" in md.value and "edit" in md.value for md in at.markdown)
 
 
 def test_streamlit_app_shows_friendly_error_when_backend_down() -> None:
