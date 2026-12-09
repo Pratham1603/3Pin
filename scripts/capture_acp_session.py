@@ -23,6 +23,7 @@ from acp import (  # noqa: E402
 from acp.connection import StreamEvent  # noqa: E402
 from acp.core import DEFAULT_STDIO_BUFFER_LIMIT_BYTES  # noqa: E402
 from acp.schema import (  # noqa: E402
+    AllowedOutcome,
     ClientCapabilities,
     DeniedOutcome,
     Implementation,
@@ -34,6 +35,9 @@ from backend.app.agents import create_default_registry, resolve_command  # noqa:
 
 class _CaptureClient(Client):
     """Minimal ACP Client handler used during session capture."""
+
+    def __init__(self, decision: str = "cancelled") -> None:
+        self._decision = decision
 
     def on_connect(self, conn: Any) -> None:
         pass
@@ -60,7 +64,34 @@ class _CaptureClient(Client):
             else str(opt)
             for opt in options
         ]
-        response = RequestPermissionResponse(outcome=DeniedOutcome())
+        if self._decision == "reject":
+            reject_id = next(
+                (
+                    opt.option_id
+                    for opt in options
+                    if getattr(opt, "kind", None) == "reject_once"
+                    or getattr(opt, "option_id", None) == "reject"
+                ),
+                "reject",
+            )
+            response = RequestPermissionResponse(
+                outcome=AllowedOutcome(option_id=reject_id)
+            )
+        elif self._decision == "once":
+            once_id = next(
+                (
+                    opt.option_id
+                    for opt in options
+                    if getattr(opt, "kind", None) == "allow_once"
+                    or getattr(opt, "option_id", None) == "once"
+                ),
+                "once",
+            )
+            response = RequestPermissionResponse(
+                outcome=AllowedOutcome(option_id=once_id)
+            )
+        else:
+            response = RequestPermissionResponse(outcome=DeniedOutcome())
         print(
             "[request_permission]\n"
             f"  session_id={session_id}\n"
@@ -114,6 +145,7 @@ async def capture_session(
     output_path: Path,
     timeout_seconds: float,
     ask_permissions: bool = False,
+    decision: str = "cancelled",
 ) -> int:
     """Spawn the configured ACP agent, run one prompt, and write wire messages to JSONL."""
     registry = create_default_registry()
@@ -142,7 +174,7 @@ async def capture_session(
 
     async def _run() -> str:
         async with spawn_agent_process(
-            _CaptureClient(),
+            _CaptureClient(decision=decision),
             executable,
             *config.args,
             env=proc_env,
@@ -215,6 +247,12 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help='Set OPENCODE_PERMISSION={"edit":"ask","bash":"ask"} for this run',
     )
+    parser.add_argument(
+        "--decision",
+        choices=["cancelled", "reject", "once"],
+        default="cancelled",
+        help="How to answer session/request_permission (default: cancelled)",
+    )
     return parser.parse_args()
 
 
@@ -233,6 +271,7 @@ def main() -> None:
             output_path=output_path,
             timeout_seconds=args.timeout,
             ask_permissions=args.ask_permissions,
+            decision=args.decision,
         )
     )
 
