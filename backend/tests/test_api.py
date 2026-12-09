@@ -436,3 +436,47 @@ async def test_approvals_endpoint_approve_decline_404_and_409(tmp_path: Path) ->
             await asyncio.sleep(0.05)
         assert detail["status"] == "idle"
         assert "Permission outcome: selected option=once" in detail["messages"][1]["content"]
+
+
+async def test_new_thread_auto_titled_from_first_prompt(tmp_path: Path) -> None:
+    """Verify threads with default title 'New thread' take a ~40-char title from the first prompt."""
+    app = _build_test_app(tmp_path)
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client,
+    ):
+        t_default = (
+            await client.post(
+                "/threads",
+                json={"agent": "fake", "workspace": str(tmp_path)},
+            )
+        ).json()
+        assert t_default["title"] == "New thread"
+
+        long_prompt = "Edit   README.md\nand add this exact line at the bottom: Hello from AgentHub"
+        resp = await client.post(
+            f"/threads/{t_default['id']}/messages",
+            json={"content": long_prompt},
+        )
+        assert resp.status_code == 202
+
+        detail = (await client.get(f"/threads/{t_default['id']}")).json()
+        assert len(detail["title"]) <= 40
+        assert detail["title"].startswith("Edit README.md and add this")
+        assert detail["title"].endswith("...")
+
+        # Explicit custom title should be preserved
+        t_custom = (
+            await client.post(
+                "/threads",
+                json={"title": "Keep my title", "agent": "fake", "workspace": str(tmp_path)},
+            )
+        ).json()
+        await client.post(
+            f"/threads/{t_custom['id']}/messages",
+            json={"content": "Some prompt"},
+        )
+        custom_detail = (await client.get(f"/threads/{t_custom['id']}")).json()
+        assert custom_detail["title"] == "Keep my title"

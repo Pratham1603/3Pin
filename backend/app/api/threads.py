@@ -136,6 +136,16 @@ async def update_thread(
     return updated
 
 
+def _derive_thread_title(prompt: str, max_length: int = 40) -> str:
+    """Derive a concise thread title from the first user prompt."""
+    collapsed = " ".join(prompt.split()).strip()
+    if not collapsed:
+        return "New thread"
+    if len(collapsed) <= max_length:
+        return collapsed
+    return collapsed[: max_length - 3].rstrip() + "..."
+
+
 @router.post(
     "/{thread_id}/messages",
     response_model=RunStartedResponse,
@@ -170,6 +180,11 @@ async def post_message(
         registry=registry,
         settings=settings,
     )
+
+    if thread.title == "New thread":
+        derived_title = _derive_thread_title(payload.content)
+        if derived_title != "New thread":
+            await thread_repo.update(thread_id, title=derived_title)
 
     user_message = await message_repo.append(
         Message(
