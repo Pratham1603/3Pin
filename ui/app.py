@@ -9,6 +9,7 @@ if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
 from ui.api_client import AgentHubClient, ApiClientError  # noqa: E402
+from ui.components.changes_view import render_changes_tab  # noqa: E402
 from ui.components.chat_view import render_chat_tab, render_status_pill  # noqa: E402
 from ui.components.sidebar import render_sidebar, reset_stream_state  # noqa: E402
 
@@ -77,7 +78,7 @@ def main() -> None:
     with chat_tab:
         render_chat_tab(client, active_thread, capabilities)
     with changes_tab:
-        st.info("Changes view (git diff) is coming in Phase 6.")
+        render_changes_tab(client, active_thread)
 
 
 if __name__ == "__main__":

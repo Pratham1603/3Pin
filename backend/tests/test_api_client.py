@@ -32,6 +32,16 @@ def test_api_client_success_endpoints() -> None:
             return httpx.Response(200, json={"thread_id": "t1", "events": [], "last_id": "10-0"})
         if request.url.path == "/threads/t1/stop":
             return httpx.Response(200, json={"id": "t1", "status": "stopped"})
+        if request.url.path == "/threads/t1/diff":
+            return httpx.Response(
+                200,
+                json={
+                    "is_git_repo": True,
+                    "diff": "+hello",
+                    "untracked_files": ["a.txt"],
+                    "truncated": False,
+                },
+            )
         return httpx.Response(404, json={"detail": "Not found"})
 
     client = _make_client(handler)
@@ -44,6 +54,9 @@ def test_api_client_success_endpoints() -> None:
     ev = client.get_events("t1", after="9-0")
     assert ev["last_id"] == "10-0"
     assert client.stop_thread("t1")["status"] == "stopped"
+    diff = client.get_diff("t1")
+    assert diff["is_git_repo"] is True
+    assert diff["untracked_files"] == ["a.txt"]
 
     assert ("GET", "/threads/t1/events", "limit=200&after=9-0") in seen
 

@@ -11,8 +11,9 @@ APP_PATH = str(Path(__file__).resolve().parents[2] / "ui" / "app.py")
 class _FakeApiClient:
     """In-memory mock matching AgentHubClient for Streamlit AppTest."""
 
-    def __init__(self, *, fail_on_load: bool = False) -> None:
+    def __init__(self, *, fail_on_load: bool = False, is_git_repo: bool = True) -> None:
         self.fail_on_load = fail_on_load
+        self.is_git_repo = is_git_repo
         self.agents: list[dict[str, Any]] = [
             {
                 "name": "fake",
@@ -101,20 +102,47 @@ class _FakeApiClient:
         self.threads[thread_id]["active_run_id"] = None
         return self.threads[thread_id]
 
+    def get_diff(self, thread_id: str) -> dict[str, Any]:
+        if not self.is_git_repo:
+            return {
+                "is_git_repo": False,
+                "diff": "",
+                "untracked_files": [],
+                "truncated": False,
+            }
+        return {
+            "is_git_repo": True,
+            "diff": "diff --git a/app.py b/app.py\n+print('hi')\n",
+            "untracked_files": ["new_file.py"],
+            "truncated": False,
+        }
 
-def test_streamlit_app_loads_and_shows_sidebar_tabs_and_messages() -> None:
-    """Verify ui/app.py renders without exceptions, showing threads, tabs, and placeholder."""
+
+def test_streamlit_app_loads_and_shows_sidebar_tabs_and_changes() -> None:
+    """Verify ui/app.py renders without exceptions, showing threads, chat, and git diff."""
     at = AppTest.from_file(APP_PATH)
     at.session_state["api_client"] = _FakeApiClient()
     at.run()
 
     assert not at.exception
     assert any("Fix login bug" in h.value for h in at.header)
-    assert any("coming in Phase 6" in info.value for info in at.info)
+    assert any("+print('hi')" in c.value for c in at.code)
+    assert any("new_file.py" in m.value for m in at.markdown)
+    assert any(btn.label == "Refresh" for btn in at.button)
     assert len(at.sidebar.button) >= 2  # "+ New thread" + "t1"
     assert len(at.sidebar.selectbox) == 1
     assert len(at.sidebar.text_input) == 1
     assert len(at.chat_input) == 1
+
+
+def test_streamlit_app_shows_friendly_message_when_not_a_git_repo() -> None:
+    """Verify Changes tab displays a friendly info message when folder is not a git repo."""
+    at = AppTest.from_file(APP_PATH)
+    at.session_state["api_client"] = _FakeApiClient(is_git_repo=False)
+    at.run()
+
+    assert not at.exception
+    assert any("not a git repository" in info.value for info in at.info)
 
 
 def test_streamlit_app_creates_thread_and_submits_message() -> None:

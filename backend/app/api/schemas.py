@@ -47,3 +47,12 @@ class EventListResponse(BaseModel):
     thread_id: str
     events: list[AgentEvent]
     last_id: str | None = None
+
+
+class GitDiffResponse(BaseModel):
+    """Read-only git diff and untracked file list for a thread workspace."""
+
+    is_git_repo: bool
+    diff: str = ""
+    untracked_files: list[str] = Field(default_factory=list)
+    truncated: bool = False

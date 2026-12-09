@@ -1,4 +1,5 @@
 import asyncio
+import subprocess
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
@@ -302,3 +303,47 @@ async def test_message_run_cursor_polling_conflict_and_stop(tmp_path: Path) -> N
         stop_resp = await client.post(f"/threads/{t2_id}/stop")
         assert stop_resp.status_code == 200
         assert stop_resp.json()["status"] == "stopped"
+
+
+async def test_get_thread_diff_endpoint_and_errors(tmp_path: Path) -> None:
+    """Verify GET /threads/{id}/diff returns diff, untracked files, and 404/422 errors."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "-C", str(repo), "init"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.email", "t@example.com"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.name", "Tester"], check=True, capture_output=True)
+    tracked = repo / "hello.py"
+    tracked.write_text("x = 1\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "hello.py"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "init"], check=True, capture_output=True)
+
+    tracked.write_text("x = 2\n", encoding="utf-8")
+    (repo / "new.txt").write_text("new\n", encoding="utf-8")
+
+    app = _build_test_app(tmp_path)
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client,
+    ):
+        assert (await client.get("/threads/missing/diff")).status_code == 404
+
+        created = await client.post(
+            "/threads",
+            json={"title": "Diff check", "agent": "fake", "workspace": str(repo)},
+        )
+        tid = created.json()["id"]
+
+        diff_resp = await client.get(f"/threads/{tid}/diff")
+        assert diff_resp.status_code == 200
+        payload = diff_resp.json()
+        assert payload["is_git_repo"] is True
+        assert "+x = 2" in payload["diff"]
+        assert payload["untracked_files"] == ["new.txt"]
+        assert payload["truncated"] is False
+
+        # Shrink allowed_workspace_roots on app.state.settings to verify 422 guard
+        app.state.settings = Settings(_env_file=None, allowed_workspace_roots=[str(tmp_path / "other")])
+        forbidden = await client.get(f"/threads/{tid}/diff")
+        assert forbidden.status_code == 422

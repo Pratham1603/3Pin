@@ -6,6 +6,7 @@ from fastapi import FastAPI
 
 from backend.app.agents import AgentRegistry, create_default_registry
 from backend.app.api.agents import router as agents_router
+from backend.app.api.diff import router as diff_router
 from backend.app.api.events import router as events_router
 from backend.app.api.health import router as health_router
 from backend.app.api.threads import router as threads_router
@@ -86,6 +87,7 @@ def create_app(
     app.include_router(agents_router)
     app.include_router(threads_router)
     app.include_router(events_router)
+    app.include_router(diff_router)
     return app
 
 
