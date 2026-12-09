@@ -1,5 +1,5 @@
 import os
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 
@@ -167,3 +167,18 @@ class AgentHubClient:
     def get_diff(self, thread_id: str) -> dict[str, Any]:
         """Fetch read-only git diff and untracked files via GET /threads/{id}/diff."""
         return dict(self._request("GET", f"/threads/{thread_id}/diff"))
+
+    def submit_approval(
+        self,
+        thread_id: str,
+        request_id: str,
+        decision: Literal["approve", "decline"],
+    ) -> dict[str, Any]:
+        """Submit an Approve or Decline decision via POST /threads/{id}/approvals."""
+        return dict(
+            self._request(
+                "POST",
+                f"/threads/{thread_id}/approvals",
+                json_body={"request_id": request_id, "decision": decision},
+            )
+        )

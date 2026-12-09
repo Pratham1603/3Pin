@@ -7,7 +7,13 @@ from typing import Any
 import pytest
 from pymongo import DESCENDING, ReturnDocument
 
-from backend.app.agents import AgentAdapter, AgentCapabilities, AgentRegistry, FakeAdapter
+from backend.app.agents import (
+    AcpAgentConfig,
+    AgentAdapter,
+    AgentCapabilities,
+    AgentRegistry,
+    FakeAdapter,
+)
 from backend.app.config import Settings
 from backend.app.db.repositories import MessageRepository, ThreadRepository
 from backend.app.models import (
@@ -20,6 +26,8 @@ from backend.app.models import (
 )
 from backend.app.services import (
     AgentRunner,
+    ApprovalAlreadyAnsweredError,
+    ApprovalNotFoundError,
     ThreadAlreadyRunningError,
     WorkspaceValidationError,
     validate_workspace,
@@ -448,3 +456,86 @@ async def test_runner_batches_thought_and_text_chunks_and_excludes_thoughts_from
     messages = await message_repo.list_by_thread(thread.id)
     assert len(messages) == 1
     assert messages[0].content == "Part 1. Part 2."
+
+
+async def _wait_for_pending_request(
+    thread_repo: ThreadRepository, thread_id: str, timeout: float = 5.0
+):
+    deadline = asyncio.get_running_loop().time() + timeout
+    while asyncio.get_running_loop().time() < deadline:
+        t = await thread_repo.get(thread_id)
+        if t is not None and t.awaiting_approval and t.pending_approval is not None:
+            return t.pending_approval
+        await asyncio.sleep(0.05)
+    raise AssertionError("Timed out waiting for pending_approval on thread")
+
+
+async def test_runner_sequential_approvals_double_answer_and_stop(tmp_path: Path) -> None:
+    """Verify runner sets awaiting_approval, handles sequential approvals, 409/404, and stop."""
+    import sys
+
+    fake_acp_script = str(Path(__file__).resolve().parent / "fixtures" / "fake_acp_agent.py")
+    db = _InMemoryDatabase()
+    thread_repo = ThreadRepository(db)  # type: ignore[arg-type]
+    message_repo = MessageRepository(db)  # type: ignore[arg-type]
+    redis = _InMemoryRedisStreams()
+    registry = AgentRegistry()
+    registry.register_acp(
+        AcpAgentConfig(
+            id="acp-approve",
+            display_name="ACP Approve",
+            command=sys.executable,
+            args=[fake_acp_script],
+            capabilities=AgentCapabilities(supports_streaming=True, supports_stop=True, supports_approvals=True),
+            approval_timeout_seconds=10.0,
+        )
+    )
+    settings = Settings(_env_file=None, allowed_workspace_roots=[str(tmp_path)])
+    runner = AgentRunner(
+        thread_repo=thread_repo,
+        message_repo=message_repo,
+        redis_client=redis,  # type: ignore[arg-type]
+        registry=registry,
+        settings=settings,
+    )
+
+    # 1. Two sequential permission requests: approve first, decline second, reject double-answer
+    t1 = await thread_repo.create(
+        Thread(id="t-seq", agent="acp-approve", workspace=str(tmp_path))
+    )
+    await runner.start_run(t1.id, "[ask2]")
+
+    with pytest.raises(ApprovalNotFoundError):
+        await runner.submit_approval(t1.id, "nonexistent-req", "approve")
+
+    req1 = await _wait_for_pending_request(thread_repo, t1.id)
+    assert req1.tool_kind == "execute"
+    await runner.submit_approval(t1.id, req1.request_id, "approve")
+
+    with pytest.raises(ApprovalAlreadyAnsweredError):
+        await runner.submit_approval(t1.id, req1.request_id, "decline")
+
+    req2 = await _wait_for_pending_request(thread_repo, t1.id)
+    assert req2.request_id != req1.request_id
+    assert req2.tool_kind == "edit"
+    await runner.submit_approval(t1.id, req2.request_id, "decline")
+
+    await runner.wait_for_run(t1.id, timeout=8.0)
+    t1_done = await thread_repo.get(t1.id)
+    assert t1_done is not None
+    assert t1_done.status == ThreadStatus.IDLE
+    assert t1_done.awaiting_approval is False
+    assert t1_done.pending_approval is None
+    msgs = await message_repo.list_by_thread(t1.id)
+    assert "Decisions: once, reject" in msgs[0].content
+
+    # 2. stop_run while pending approval clears flag and ends cleanly
+    t2 = await thread_repo.create(
+        Thread(id="t-stop-perm", agent="acp-approve", workspace=str(tmp_path))
+    )
+    await runner.start_run(t2.id, "[ask]")
+    await _wait_for_pending_request(thread_repo, t2.id)
+    stopped = await runner.stop_run(t2.id)
+    assert stopped.status == ThreadStatus.STOPPED
+    assert stopped.awaiting_approval is False
+    assert stopped.pending_approval is None

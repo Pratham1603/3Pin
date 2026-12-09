@@ -15,6 +15,7 @@ from acp.schema import (
     PermissionOption,
     PlanEntry,
     TextContentBlock,
+    ToolCallLocation,
     ToolCallProgress,
     ToolCallStart,
     ToolCallUpdate,
@@ -76,26 +77,69 @@ class FakeAcpAgent(Agent):
             except TimeoutError:
                 return PromptResponse(stop_reason="end_turn")
 
+        if "[ask2]" in text:
+            options = [
+                PermissionOption(option_id="once", name="Allow once", kind="allow_once"),
+                PermissionOption(option_id="always", name="Always allow", kind="allow_always"),
+                PermissionOption(option_id="reject", name="Reject", kind="reject_once"),
+            ]
+            r1 = await self._conn.request_permission(
+                session_id=session_id,
+                tool_call=ToolCallUpdate(
+                    tool_call_id="tc-ask-1",
+                    title="echo step1",
+                    kind="execute",
+                    status="pending",
+                    raw_input={"command": "echo step1"},
+                ),
+                options=options,
+            )
+            r2 = await self._conn.request_permission(
+                session_id=session_id,
+                tool_call=ToolCallUpdate(
+                    tool_call_id="tc-ask-2",
+                    title="edit",
+                    kind="edit",
+                    status="pending",
+                    locations=[ToolCallLocation(path="README.md")],
+                    raw_input={"filePath": "README.md"},
+                ),
+                options=options,
+            )
+            o1 = getattr(r1.outcome, "option_id", getattr(r1.outcome, "outcome", "unknown"))
+            o2 = getattr(r2.outcome, "option_id", getattr(r2.outcome, "outcome", "unknown"))
+            await self._conn.session_update(
+                session_id=session_id,
+                update=AgentMessageChunk(
+                    content=TextContentBlock(text=f"Decisions: {o1}, {o2}")
+                ),
+            )
+            return PromptResponse(stop_reason="end_turn")
+
         if "[ask]" in text:
             perm_resp = await self._conn.request_permission(
                 session_id=session_id,
                 tool_call=ToolCallUpdate(
                     tool_call_id="tc-ask",
-                    title="edit",
-                    name="edit",
-                    kind="edit",
+                    title="Get-ChildItem README.md",
+                    kind="execute",
                     status="pending",
+                    raw_input={"command": "Get-ChildItem README.md"},
                 ),
                 options=[
-                    PermissionOption(option_id="allow", name="Allow once", kind="allow_once"),
+                    PermissionOption(option_id="once", name="Allow once", kind="allow_once"),
+                    PermissionOption(option_id="always", name="Always allow", kind="allow_always"),
                     PermissionOption(option_id="reject", name="Reject", kind="reject_once"),
                 ],
             )
             outcome_name = getattr(perm_resp.outcome, "outcome", "unknown")
+            option_id = getattr(perm_resp.outcome, "option_id", None)
             await self._conn.session_update(
                 session_id=session_id,
                 update=AgentMessageChunk(
-                    content=TextContentBlock(text=f"Permission outcome: {outcome_name}")
+                    content=TextContentBlock(
+                        text=f"Permission outcome: {outcome_name} option={option_id}"
+                    )
                 ),
             )
             return PromptResponse(stop_reason="end_turn")

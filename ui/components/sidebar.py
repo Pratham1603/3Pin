@@ -13,9 +13,10 @@ _STATUS_BADGE_MAP: dict[str, str] = {
 
 
 def reset_stream_state() -> None:
-    """Clear per-run cursor and live event buffer in session state."""
+    """Clear per-run cursor, live event buffer, and approval state in session state."""
     st.session_state.event_cursor = None
     st.session_state.live_events = []
+    st.session_state.resolved_approval_ids = set()
 
 
 def render_sidebar(

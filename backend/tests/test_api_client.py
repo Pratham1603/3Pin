@@ -42,6 +42,11 @@ def test_api_client_success_endpoints() -> None:
                     "truncated": False,
                 },
             )
+        if request.url.path == "/threads/t1/approvals":
+            return httpx.Response(
+                200,
+                json={"id": "t1", "status": "running", "awaiting_approval": False},
+            )
         return httpx.Response(404, json={"detail": "Not found"})
 
     client = _make_client(handler)
@@ -57,6 +62,8 @@ def test_api_client_success_endpoints() -> None:
     diff = client.get_diff("t1")
     assert diff["is_git_repo"] is True
     assert diff["untracked_files"] == ["a.txt"]
+    approved = client.submit_approval("t1", "req-1", "approve")
+    assert approved["awaiting_approval"] is False
 
     assert ("GET", "/threads/t1/events", "limit=200&after=9-0") in seen
 

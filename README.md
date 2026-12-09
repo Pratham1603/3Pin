@@ -2,7 +2,9 @@
 
 A local-first web UI and FastAPI backend that controls multiple coding-agent CLIs from one interface using the **Agent Client Protocol (ACP)**.
 
-> **Safety Warning:** Coding agents can edit files and execute shell commands inside the thread's project folder. Always point threads to **throwaway or version-controlled repos**, and keep `ALLOWED_WORKSPACE_ROOTS` in `.env` as short and specific as possible (for example, `C:\Users\Pratham\agenthub-sandbox`).
+> **Safety Warning:** Coding agents can read, edit files, and run shell commands inside the thread's project folder.
+> - OpenCode is launched with per-process `OPENCODE_PERMISSION={"edit":"ask","bash":"ask"}` (without modifying your global OpenCode config), so file edits and shell commands require an explicit **Approve** (`once`) or **Decline** (`reject`) click in the UI (never "always allow", and unanswered requests time out and decline after 120 seconds).
+> - Even with approvals enabled, always use **throwaway or version-controlled repos** and keep `ALLOWED_WORKSPACE_ROOTS` in `.env` as short and specific as possible (for example, `C:\Users\Pratham\agenthub-sandbox`).
 
 ## Prerequisites
 
@@ -59,7 +61,7 @@ AgentHub registers **OpenCode (`1.19.6`)** in [registry.py](backend/app/agents/r
    ```
    *(Sign in from your own terminal with `opencode auth login` if you have not already.)*
 2. Add your sandbox folder to `ALLOWED_WORKSPACE_ROOTS` in `.env` (for example, `ALLOWED_WORKSPACE_ROOTS=.,C:\Users\Pratham\agenthub-sandbox`).
-3. **Permissions note (OpenCode 1.19.6):** By default, OpenCode's `build` agent sets `"*": "allow"`, so it executes `edit` and `bash` without sending ACP `session/request_permission` requests. You can make OpenCode ask on a per-process basis (without editing your global config) by setting `OPENCODE_PERMISSION={"edit":"ask","bash":"ask"}` in the adapter's `env` config.
+3. **Permissions (Approvals):** AgentHub configures OpenCode per-process with `OPENCODE_PERMISSION={"edit":"ask","bash":"ask"}` in [registry.py](backend/app/agents/registry.py), leaving your global OpenCode config untouched. Every `edit` or `bash` call prompts an interactive **Approve** (`once`) / **Decline** (`reject`) card in the Chat tab (with a 120-second default timeout that auto-declines).
 
 ## Adding a New ACP Agent via the Registry
 

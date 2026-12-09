@@ -12,7 +12,9 @@ from backend.app.agents import (
     AcpAgentConfig,
     AgentCapabilities,
     AgentRegistry,
+    PermissionAlreadyResolvedError,
     parse_acp_notification,
+    parse_acp_permission_request,
     resolve_command,
 )
 from backend.app.models import AgentEventType, AgentSettings
@@ -20,7 +22,13 @@ from backend.app.models import AgentEventType, AgentSettings
 FAKE_ACP_SCRIPT = str(Path(__file__).resolve().parent / "fixtures" / "fake_acp_agent.py")
 
 
-def make_fake_acp_config(*, hang_init: bool = False, init_timeout: float = 10.0) -> AcpAgentConfig:
+def make_fake_acp_config(
+    *,
+    hang_init: bool = False,
+    init_timeout: float = 10.0,
+    supports_approvals: bool = False,
+    approval_timeout: float = 120.0,
+) -> AcpAgentConfig:
     """Build an AcpAgentConfig pointing to the local fake ACP subprocess script."""
     args = [FAKE_ACP_SCRIPT]
     if hang_init:
@@ -33,12 +41,13 @@ def make_fake_acp_config(*, hang_init: bool = False, init_timeout: float = 10.0)
         capabilities=AgentCapabilities(
             supports_streaming=True,
             supports_stop=True,
-            supports_approvals=False,
+            supports_approvals=supports_approvals,
             supports_model_selection=False,
             supports_resume=False,
         ),
         init_timeout_seconds=init_timeout,
         stop_timeout_seconds=2.0,
+        approval_timeout_seconds=approval_timeout,
     )
 
 
@@ -213,7 +222,7 @@ async def test_acp_adapter_denies_permission_without_hanging() -> None:
 
     events = await asyncio.wait_for(_collect_all(adapter), timeout=8.0)
     denied = next(e for e in events if e.type == AgentEventType.TOOL_END)
-    assert denied.tool_name == "edit"
+    assert denied.tool_name == "Get-ChildItem README.md"
     assert denied.is_error is True
     assert denied.metadata.get("denied") is True
     assert "denied" in (denied.tool_output or "").lower()
@@ -222,6 +231,116 @@ async def test_acp_adapter_denies_permission_without_hanging() -> None:
     assert "Permission outcome: cancelled" in text
     assert events[-1].type == AgentEventType.DONE
     assert events[-1].is_error is False
+
+
+async def test_acp_adapter_approval_approve_and_double_answer() -> None:
+    """Verify Approve maps to optionId 'once' and double-answering raises PermissionAlreadyResolvedError."""
+    adapter = AcpAdapter(make_fake_acp_config(supports_approvals=True))
+    await adapter.start("Run [ask]", os.getcwd(), AgentSettings(timeout_seconds=10))
+
+    collected = []
+    async for ev in adapter.stream_events():
+        collected.append(ev)
+        if ev.type == AgentEventType.PERMISSION_REQUEST:
+            perm = ev.metadata["permission"]
+            assert perm["tool_kind"] == "execute"
+            assert [o["option_id"] for o in perm["options"]] == ["once", "reject"]
+            await adapter.resolve_permission(perm["request_id"], "approve")
+            with pytest.raises(PermissionAlreadyResolvedError):
+                await adapter.resolve_permission(perm["request_id"], "decline")
+
+    text = "".join(e.text or "" for e in collected if e.type == AgentEventType.TEXT)
+    assert "Permission outcome: selected option=once" in text
+    assert collected[-1].type == AgentEventType.DONE
+    assert collected[-1].is_error is False
+
+
+async def test_acp_adapter_approval_decline_and_sequential_requests() -> None:
+    """Verify sequential permission requests are answered one by one with 'once' and 'reject'."""
+    adapter = AcpAdapter(make_fake_acp_config(supports_approvals=True))
+    await adapter.start("Run [ask2]", os.getcwd(), AgentSettings(timeout_seconds=10))
+
+    collected = []
+    seen_requests = []
+    async for ev in adapter.stream_events():
+        collected.append(ev)
+        if ev.type == AgentEventType.PERMISSION_REQUEST:
+            perm = ev.metadata["permission"]
+            seen_requests.append(perm)
+            decision = "approve" if len(seen_requests) == 1 else "decline"
+            await adapter.resolve_permission(perm["request_id"], decision)
+
+    assert len(seen_requests) == 2
+    assert seen_requests[0]["tool_kind"] == "execute"
+    assert seen_requests[1]["tool_kind"] == "edit"
+    assert seen_requests[1]["file_paths"] == ["README.md"]
+    text = "".join(e.text or "" for e in collected if e.type == AgentEventType.TEXT)
+    assert "Decisions: once, reject" in text
+
+
+async def test_acp_adapter_approval_timeout_declines_cleanly() -> None:
+    """Verify approval timeout sends 'reject' and emits TOOL_END without hanging."""
+    adapter = AcpAdapter(
+        make_fake_acp_config(supports_approvals=True, approval_timeout=0.3)
+    )
+    await adapter.start("Run [ask]", os.getcwd(), AgentSettings(timeout_seconds=10))
+
+    events = await asyncio.wait_for(_collect_all(adapter), timeout=8.0)
+    timed_out = next(e for e in events if e.type == AgentEventType.TOOL_END)
+    assert timed_out.is_error is True
+    assert timed_out.metadata.get("approval_timeout") is True
+    text = "".join(e.text or "" for e in events if e.type == AgentEventType.TEXT)
+    assert "Permission outcome: selected option=reject" in text
+    assert events[-1].type == AgentEventType.DONE
+
+
+async def test_acp_adapter_stop_while_pending_approval() -> None:
+    """Verify stop() cancels a pending permission request cleanly without hanging."""
+    adapter = AcpAdapter(make_fake_acp_config(supports_approvals=True))
+    await adapter.start("Run [ask]", os.getcwd(), AgentSettings(timeout_seconds=10))
+
+    collected = []
+    async for ev in adapter.stream_events():
+        collected.append(ev)
+        if ev.type == AgentEventType.PERMISSION_REQUEST:
+            await adapter.stop()
+
+    assert collected[-1].type == AgentEventType.DONE
+
+
+def test_replay_opencode_ask_permission_fixture() -> None:
+    """Replay real OpenCode session/request_permission fixture without guessing fields."""
+    path = Path(__file__).resolve().parent / "fixtures" / "acp" / "opencode_ask_permission.jsonl"
+    perm_events = []
+    update_events = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        rec = json.loads(line)
+        msg = rec["message"]
+        if rec["direction"] != "incoming":
+            continue
+        if msg.get("method") == "session/request_permission":
+            perm_events.append(
+                parse_acp_permission_request(
+                    msg, thread_id="t-real", run_id="r-real", request_id="req-real"
+                )
+            )
+        elif msg.get("method") == "session/update":
+            update_events.extend(
+                parse_acp_notification(msg, thread_id="t-real", run_id="r-real")
+            )
+
+    assert len(perm_events) == 1
+    perm = perm_events[0].metadata["permission"]
+    assert perm["tool_kind"] == "execute"
+    assert "Get-ChildItem -LiteralPath . -Filter README.md" in perm["summary"]
+    assert [o["option_id"] for o in perm["options"]] == ["once", "reject"]
+    assert all(o["option_id"] != "always" for o in perm["options"])
+    assert "rawInput" in perm["raw_details"]
+
+    failed_bash = next(
+        e for e in update_events if e.type == AgentEventType.TOOL_END and e.is_error
+    )
+    assert "rejected permission" in (failed_bash.tool_output or "").lower()
 
 
 def _replay_fixture(filename: str) -> tuple[list, list[str]]:

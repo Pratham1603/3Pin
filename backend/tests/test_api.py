@@ -1,5 +1,6 @@
 import asyncio
 import subprocess
+import sys
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
@@ -7,7 +8,12 @@ from typing import Any
 import httpx
 from pymongo import DESCENDING, ReturnDocument
 
-from backend.app.agents import AgentRegistry, FakeAdapter
+from backend.app.agents import (
+    AcpAgentConfig,
+    AgentCapabilities,
+    AgentRegistry,
+    FakeAdapter,
+)
 from backend.app.config import Settings
 from backend.app.main import create_app
 
@@ -347,3 +353,86 @@ async def test_get_thread_diff_endpoint_and_errors(tmp_path: Path) -> None:
         app.state.settings = Settings(_env_file=None, allowed_workspace_roots=[str(tmp_path / "other")])
         forbidden = await client.get(f"/threads/{tid}/diff")
         assert forbidden.status_code == 422
+
+
+async def test_approvals_endpoint_approve_decline_404_and_409(tmp_path: Path) -> None:
+    """Verify POST /threads/{id}/approvals handles approve, 404, and 409 double-answer."""
+    fake_acp_script = str(Path(__file__).resolve().parent / "fixtures" / "fake_acp_agent.py")
+    registry = AgentRegistry()
+    registry.register_acp(
+        AcpAgentConfig(
+            id="acp-approve",
+            display_name="ACP Approve",
+            command=sys.executable,
+            args=[fake_acp_script],
+            capabilities=AgentCapabilities(supports_streaming=True, supports_stop=True, supports_approvals=True),
+            approval_timeout_seconds=10.0,
+        )
+    )
+    settings = Settings(_env_file=None, allowed_workspace_roots=[str(tmp_path)])
+    app = create_app(
+        settings,
+        registry=registry,
+        mongo_db=_InMemoryDatabase(),
+        redis_client=_InMemoryRedisStreams(),
+    )
+
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client,
+    ):
+        assert (
+            await client.post(
+                "/threads/missing/approvals",
+                json={"request_id": "r1", "decision": "approve"},
+            )
+        ).status_code == 404
+
+        created = await client.post(
+            "/threads",
+            json={"title": "Approval flow", "agent": "acp-approve", "workspace": str(tmp_path)},
+        )
+        tid = created.json()["id"]
+
+        run = await client.post(f"/threads/{tid}/messages", json={"content": "[ask]"})
+        assert run.status_code == 202
+
+        pending_req = None
+        for _ in range(50):
+            detail = (await client.get(f"/threads/{tid}")).json()
+            if detail["awaiting_approval"] and detail["pending_approval"] is not None:
+                pending_req = detail["pending_approval"]
+                break
+            await asyncio.sleep(0.05)
+        assert pending_req is not None
+        req_id = pending_req["request_id"]
+
+        assert (
+            await client.post(
+                f"/threads/{tid}/approvals",
+                json={"request_id": "unknown-req", "decision": "approve"},
+            )
+        ).status_code == 404
+
+        ok = await client.post(
+            f"/threads/{tid}/approvals",
+            json={"request_id": req_id, "decision": "approve"},
+        )
+        assert ok.status_code == 200
+        assert ok.json()["awaiting_approval"] is False
+
+        dup = await client.post(
+            f"/threads/{tid}/approvals",
+            json={"request_id": req_id, "decision": "decline"},
+        )
+        assert dup.status_code == 409
+
+        for _ in range(40):
+            detail = (await client.get(f"/threads/{tid}")).json()
+            if detail["status"] == "idle":
+                break
+            await asyncio.sleep(0.05)
+        assert detail["status"] == "idle"
+        assert "Permission outcome: selected option=once" in detail["messages"][1]["content"]

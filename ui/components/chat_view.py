@@ -1,4 +1,4 @@
-from typing import Any
+from typing import Any, Literal
 
 import streamlit as st
 
@@ -7,15 +7,17 @@ from ui.api_client import AgentHubClient, ApiClientError
 _STATUS_COLORS: dict[str, tuple[str, str]] = {
     "idle": ("#1f3a2e", "#7ee787"),
     "running": ("#2b2d5c", "#a5b4fc"),
+    "awaiting_approval": ("#4a3214", "#f5b864"),
     "stopped": ("#3a2f1f", "#f2cc60"),
     "error": ("#451e24", "#ffa198"),
 }
 
 
-def render_status_pill(status: str) -> None:
+def render_status_pill(status: str, *, awaiting_approval: bool = False) -> None:
     """Render a compact colored status pill for the active thread."""
-    bg, fg = _STATUS_COLORS.get(status, ("#262730", "#fafafa"))
-    label = status.capitalize()
+    key = "awaiting_approval" if status == "running" and awaiting_approval else status
+    bg, fg = _STATUS_COLORS.get(key, ("#262730", "#fafafa"))
+    label = "Awaiting approval" if key == "awaiting_approval" else status.capitalize()
     st.markdown(
         f'<div style="text-align:right;padding-top:0.4rem;">'
         f'<span style="background:{bg};color:{fg};padding:0.25rem 0.75rem;'
@@ -77,6 +79,13 @@ def render_live_events(events: list[dict[str, Any]]) -> None:
                 if output:
                     summary = f"{summary}: {output}"
                 st.markdown(summary)
+            elif etype == "permission_request":
+                _flush_thoughts()
+                _flush_text()
+                perm = (event.get("metadata") or {}).get("permission") or {}
+                kind = perm.get("tool_kind") or "tool"
+                title = perm.get("title") or event.get("tool_name") or "Action"
+                st.caption(f"Permission requested ({kind}): {title}")
             elif etype == "text":
                 _flush_thoughts()
                 if event.get("text"):
@@ -96,6 +105,7 @@ def _append_new_events(
 ) -> bool:
     """Append unseen events for the active run and return True if DONE arrived."""
     existing: list[dict[str, Any]] = st.session_state.setdefault("live_events", [])
+    resolved: set[str] = st.session_state.setdefault("resolved_approval_ids", set())
     seen_ids = {ev.get("id") for ev in existing if ev.get("id")}
     saw_done = False
 
@@ -108,14 +118,120 @@ def _append_new_events(
         if ev_id:
             seen_ids.add(ev_id)
         existing.append(ev)
+
+        meta = ev.get("metadata") or {}
+        if meta.get("approval_timeout") and isinstance(meta.get("request_id"), str):
+            resolved.add(meta["request_id"])
+
         if ev.get("type") == "done":
             saw_done = True
 
     return saw_done
 
 
+def _find_pending_approval(
+    events: list[dict[str, Any]],
+    fallback_pending: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Return the first unresolved permission request from live events or thread state."""
+    resolved: set[str] = st.session_state.setdefault("resolved_approval_ids", set())
+
+    for ev in events:
+        if ev.get("type") != "permission_request":
+            continue
+        perm = (ev.get("metadata") or {}).get("permission")
+        if not isinstance(perm, dict):
+            continue
+        req_id = perm.get("request_id")
+        if isinstance(req_id, str) and req_id not in resolved:
+            return perm
+
+    if isinstance(fallback_pending, dict):
+        req_id = fallback_pending.get("request_id")
+        if isinstance(req_id, str) and req_id not in resolved:
+            return fallback_pending
+
+    return None
+
+
+def _render_approval_card(
+    client: AgentHubClient,
+    thread_id: str,
+    perm: dict[str, Any],
+) -> None:
+    """Render an interactive Approve / Decline card for one pending permission request."""
+    req_id = str(perm.get("request_id", ""))
+    kind = perm.get("tool_kind") or "tool"
+    title = perm.get("title") or "Tool action"
+    summary = perm.get("summary") or title
+    file_paths = perm.get("file_paths") or []
+    raw_details = perm.get("raw_details") or {}
+    raw_input = raw_details.get("rawInput") if isinstance(raw_details, dict) else None
+    command = raw_input.get("command") if isinstance(raw_input, dict) else None
+
+    clicked_key = f"approval_clicked_{req_id}"
+    already_clicked = bool(st.session_state.get(clicked_key))
+    resolved: set[str] = st.session_state.setdefault("resolved_approval_ids", set())
+
+    with st.container(border=True):
+        st.markdown(f"**Approval required** · `{kind}`")
+        if isinstance(command, str) and command.strip():
+            if title and title != command:
+                st.markdown(f"**Tool:** {title}")
+            st.code(command, language="powershell")
+        else:
+            st.markdown(f"**Action:** {title}")
+            if summary and summary != title:
+                st.code(summary, language="text")
+
+        if file_paths:
+            paths_md = ", ".join(f"`{p}`" for p in file_paths)
+            st.markdown(f"**Files:** {paths_md}")
+
+        with st.expander("Raw details", expanded=False):
+            st.json(raw_details)
+
+        def _handle_decision(decision: Literal["approve", "decline"]) -> None:
+            st.session_state[clicked_key] = decision
+            try:
+                client.submit_approval(thread_id, req_id, decision)
+                resolved.add(req_id)
+                st.session_state.ui_error = None
+            except ApiClientError as exc:
+                if exc.status_code in (404, 409):
+                    resolved.add(req_id)
+                st.session_state.ui_error = exc.message
+
+        approve_col, decline_col, _ = st.columns([1, 1, 3])
+        with approve_col:
+            if st.button(
+                "Approve",
+                key=f"approve_btn_{req_id}",
+                type="primary",
+                disabled=already_clicked,
+                use_container_width=True,
+            ):
+                _handle_decision("approve")
+                st.rerun(scope="fragment")
+        with decline_col:
+            if st.button(
+                "Decline",
+                key=f"decline_btn_{req_id}",
+                type="secondary",
+                disabled=already_clicked,
+                use_container_width=True,
+            ):
+                _handle_decision("decline")
+                st.rerun(scope="fragment")
+
+
 @st.fragment(run_every=1)
-def _live_output_poller(client: AgentHubClient, thread_id: str, active_run_id: str | None) -> None:
+def _live_output_poller(
+    client: AgentHubClient,
+    thread_id: str,
+    active_run_id: str | None,
+    fallback_pending: dict[str, Any] | None = None,
+) -> None:
     """Poll GET /threads/{id}/events every second while the thread is running."""
     cursor = st.session_state.get("event_cursor")
     try:
@@ -128,10 +244,16 @@ def _live_output_poller(client: AgentHubClient, thread_id: str, active_run_id: s
         st.session_state.event_cursor = resp["last_id"]
 
     saw_done = _append_new_events(resp.get("events", []), active_run_id)
-    render_live_events(st.session_state.get("live_events", []))
+    live_events = st.session_state.get("live_events", [])
+    render_live_events(live_events)
+
+    pending = _find_pending_approval(live_events, fallback_pending)
+    if pending is not None and not saw_done:
+        _render_approval_card(client, thread_id, pending)
 
     if saw_done:
         st.session_state.live_events = []
+        st.session_state.get("diff_cache", {}).pop(thread_id, None)
         st.rerun()
 
 
@@ -156,7 +278,12 @@ def render_chat_tab(
 
     if is_running:
         with st.chat_message("assistant"):
-            _live_output_poller(client, thread_id, active_run_id)
+            _live_output_poller(
+                client,
+                thread_id,
+                active_run_id,
+                thread.get("pending_approval"),
+            )
 
     if thread.get("status") == "error" and thread.get("last_error"):
         st.error(f"Run error: {thread['last_error']}")
@@ -181,6 +308,8 @@ def render_chat_tab(
                 try:
                     client.stop_thread(thread_id)
                     st.session_state.live_events = []
+                    st.session_state.resolved_approval_ids = set()
+                    st.session_state.get("diff_cache", {}).pop(thread_id, None)
                     st.session_state.ui_error = None
                     st.rerun()
                 except ApiClientError as exc:
@@ -195,6 +324,7 @@ def render_chat_tab(
         if prompt:
             try:
                 st.session_state.live_events = []
+                st.session_state.resolved_approval_ids = set()
                 st.session_state.ui_error = None
                 client.send_message(thread_id, prompt)
                 st.rerun()

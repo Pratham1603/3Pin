@@ -28,6 +28,7 @@ def main() -> None:
     st.session_state.setdefault("selected_thread_id", None)
     st.session_state.setdefault("event_cursor", None)
     st.session_state.setdefault("live_events", [])
+    st.session_state.setdefault("resolved_approval_ids", set())
     st.session_state.setdefault("ui_error", None)
 
     client = get_api_client()
@@ -69,7 +70,10 @@ def main() -> None:
     with title_col:
         st.header(active_thread.get("title", "New thread"))
     with status_col:
-        render_status_pill(active_thread.get("status", "idle"))
+        render_status_pill(
+            active_thread.get("status", "idle"),
+            awaiting_approval=bool(active_thread.get("awaiting_approval", False)),
+        )
 
     capabilities_by_agent = {a["name"]: a.get("capabilities", {}) for a in agents}
     capabilities = capabilities_by_agent.get(active_thread.get("agent", ""), {})

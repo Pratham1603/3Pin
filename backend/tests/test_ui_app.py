@@ -38,6 +38,8 @@ class _FakeApiClient:
             }
         }
         self.sent_messages: list[tuple[str, str]] = []
+        self.approval_decisions: list[tuple[str, str, str]] = []
+        self.pending_event_mode = "default"
 
     def list_agents(self) -> list[dict[str, Any]]:
         if self.fail_on_load:
@@ -83,6 +85,39 @@ class _FakeApiClient:
     def get_events(
         self, thread_id: str, *, after: str | None = None, limit: int = 200
     ) -> dict[str, Any]:
+        if self.pending_event_mode == "approval":
+            return {
+                "thread_id": thread_id,
+                "events": [
+                    {
+                        "id": "2-0",
+                        "thread_id": thread_id,
+                        "run_id": "run-1",
+                        "type": "permission_request",
+                        "tool_name": "Get-ChildItem README.md",
+                        "text": "Get-ChildItem README.md",
+                        "metadata": {
+                            "permission": {
+                                "request_id": "req-ui-1",
+                                "tool_kind": "execute",
+                                "title": "Get-ChildItem README.md",
+                                "summary": "Get-ChildItem README.md",
+                                "file_paths": ["README.md"],
+                                "raw_details": {
+                                    "toolCallId": "tc-1",
+                                    "kind": "execute",
+                                    "rawInput": {"command": "Get-ChildItem README.md"},
+                                },
+                                "options": [
+                                    {"option_id": "once", "kind": "allow_once", "name": "Allow once"},
+                                    {"option_id": "reject", "kind": "reject_once", "name": "Reject"},
+                                ],
+                            }
+                        },
+                    }
+                ],
+                "last_id": "2-0",
+            }
         return {
             "thread_id": thread_id,
             "events": [
@@ -106,6 +141,14 @@ class _FakeApiClient:
             ],
             "last_id": "1-1",
         }
+
+    def submit_approval(
+        self, thread_id: str, request_id: str, decision: str
+    ) -> dict[str, Any]:
+        self.approval_decisions.append((thread_id, request_id, decision))
+        self.threads[thread_id]["awaiting_approval"] = False
+        self.threads[thread_id]["pending_approval"] = None
+        return self.threads[thread_id]
 
     def stop_thread(self, thread_id: str) -> dict[str, Any]:
         self.threads[thread_id]["status"] = "stopped"
@@ -187,3 +230,27 @@ def test_streamlit_app_shows_friendly_error_when_backend_down() -> None:
 
     assert not at.exception
     assert any("Cannot reach AgentHub backend" in err.value for err in at.error)
+
+
+def test_streamlit_app_renders_approval_card_and_submits_decision() -> None:
+    """Verify approval card shows kind, command, raw details, Approve/Decline (never Always)."""
+    fake_client = _FakeApiClient()
+    fake_client.pending_event_mode = "approval"
+    fake_client.threads["t1"]["status"] = "running"
+    fake_client.threads["t1"]["active_run_id"] = "run-1"
+    fake_client.threads["t1"]["awaiting_approval"] = True
+
+    at = AppTest.from_file(APP_PATH)
+    at.session_state["api_client"] = fake_client
+    at.run()
+
+    assert not at.exception
+    assert any("Approval required" in md.value and "execute" in md.value for md in at.markdown)
+    assert any("Get-ChildItem README.md" in c.value for c in at.code)
+    assert any(exp.label == "Raw details" and exp.proto.expanded is False for exp in at.expander)
+    assert not any("always" in btn.label.lower() for btn in at.button)
+
+    approve_btn = next(btn for btn in at.button if btn.label == "Approve")
+    approve_btn.click().run()
+    assert not at.exception
+    assert fake_client.approval_decisions == [("t1", "req-ui-1", "approve")]
