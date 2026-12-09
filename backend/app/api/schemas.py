@@ -1,0 +1,49 @@
+from pydantic import BaseModel, Field
+
+from backend.app.models import AgentEvent, AgentSettings, Message, Thread
+
+
+class CreateThreadRequest(BaseModel):
+    """Request payload to create a new conversation thread."""
+
+    title: str = Field(default="New thread", min_length=1, max_length=200)
+    agent: str = Field(default="fake", min_length=1)
+    workspace: str = Field(default=".", min_length=1)
+    settings: AgentSettings = Field(default_factory=AgentSettings)
+
+
+class UpdateThreadRequest(BaseModel):
+    """Request payload to update thread configuration while idle."""
+
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    agent: str | None = Field(default=None, min_length=1)
+    workspace: str | None = Field(default=None, min_length=1)
+    settings: AgentSettings | None = None
+
+
+class ThreadDetailResponse(Thread):
+    """Thread metadata combined with its persisted message history."""
+
+    messages: list[Message] = Field(default_factory=list)
+
+
+class CreateMessageRequest(BaseModel):
+    """Request payload to post a user prompt and trigger an agent run."""
+
+    content: str = Field(min_length=1)
+
+
+class RunStartedResponse(BaseModel):
+    """Response returned with HTTP 202 when an agent run begins."""
+
+    thread_id: str
+    run_id: str
+    message: Message
+
+
+class EventListResponse(BaseModel):
+    """Response containing Redis Stream events after a given cursor."""
+
+    thread_id: str
+    events: list[AgentEvent]
+    last_id: str | None = None

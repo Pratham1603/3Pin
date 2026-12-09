@@ -126,11 +126,10 @@ class AgentRunner:
         adapter: AgentAdapter,
         text_parts: list[str],
         error_messages: list[str],
-        state: dict[str, bool],
+        state: dict[str, object],
     ) -> None:
-        """Consume events from the adapter and forward each to Redis."""
+        """Consume events from the adapter and defer DONE until MongoDB finalizes."""
         async for event in adapter.stream_events():
-            await self._push_event(event)
             if event.type == AgentEventType.TEXT and event.text:
                 text_parts.append(event.text)
             if event.type == AgentEventType.ERROR or event.is_error:
@@ -138,7 +137,10 @@ class AgentRunner:
                 if event.text:
                     error_messages.append(event.text)
             if event.type == AgentEventType.DONE:
-                state["saw_done"] = True
+                # Hold DONE until MongoDB persists the final message and thread status.
+                state["done_event"] = event
+                continue
+            await self._push_event(event)
 
     async def _execute_run(
         self,
@@ -150,7 +152,7 @@ class AgentRunner:
         """Run adapter lifecycle, stream events to Redis, and finalize MongoDB state."""
         text_parts: list[str] = []
         error_messages: list[str] = []
-        state = {"saw_error": False, "saw_done": False}
+        state: dict[str, object] = {"saw_error": False, "done_event": None}
         timeout_budget = float(thread.settings.timeout_seconds) + 1.0
 
         try:
@@ -188,16 +190,13 @@ class AgentRunner:
                     is_error=True,
                 )
             )
-            if not state["saw_done"]:
-                state["saw_done"] = True
-                await self._push_event(
-                    AgentEvent(
-                        thread_id=thread.id,
-                        run_id=active.run_id,
-                        type=AgentEventType.DONE,
-                        is_error=True,
-                        metadata={"stop_reason": "timeout"},
-                    )
+            if state["done_event"] is None:
+                state["done_event"] = AgentEvent(
+                    thread_id=thread.id,
+                    run_id=active.run_id,
+                    type=AgentEventType.DONE,
+                    is_error=True,
+                    metadata={"stop_reason": "timeout"},
                 )
         except asyncio.CancelledError:
             with contextlib.suppress(Exception):
@@ -230,49 +229,53 @@ class AgentRunner:
                 )
             )
         finally:
+            done_event = state["done_event"]
             if active.stop_requested:
                 final_status = ThreadStatus.STOPPED
                 last_error: str | None = None
-                if not state["saw_done"]:
-                    await self._push_event(
-                        AgentEvent(
-                            thread_id=thread.id,
-                            run_id=active.run_id,
-                            type=AgentEventType.STATUS,
-                            text="Run stopped",
-                        )
+                await self._push_event(
+                    AgentEvent(
+                        thread_id=thread.id,
+                        run_id=active.run_id,
+                        type=AgentEventType.STATUS,
+                        text="Run stopped",
                     )
-                    await self._push_event(
-                        AgentEvent(
-                            thread_id=thread.id,
-                            run_id=active.run_id,
-                            type=AgentEventType.DONE,
-                            metadata={"stop_reason": "stopped"},
-                        )
+                )
+                final_done = (
+                    done_event
+                    if isinstance(done_event, AgentEvent)
+                    else AgentEvent(
+                        thread_id=thread.id,
+                        run_id=active.run_id,
+                        type=AgentEventType.DONE,
+                        metadata={"stop_reason": "stopped"},
                     )
-            elif state["saw_error"]:
+                )
+            elif bool(state["saw_error"]):
                 final_status = ThreadStatus.ERROR
                 last_error = "; ".join(error_messages) if error_messages else "Agent run failed"
-                if not state["saw_done"]:
-                    await self._push_event(
-                        AgentEvent(
-                            thread_id=thread.id,
-                            run_id=active.run_id,
-                            type=AgentEventType.DONE,
-                            is_error=True,
-                        )
+                final_done = (
+                    done_event
+                    if isinstance(done_event, AgentEvent)
+                    else AgentEvent(
+                        thread_id=thread.id,
+                        run_id=active.run_id,
+                        type=AgentEventType.DONE,
+                        is_error=True,
                     )
+                )
             else:
                 final_status = ThreadStatus.IDLE
                 last_error = None
-                if not state["saw_done"]:
-                    await self._push_event(
-                        AgentEvent(
-                            thread_id=thread.id,
-                            run_id=active.run_id,
-                            type=AgentEventType.DONE,
-                        )
+                final_done = (
+                    done_event
+                    if isinstance(done_event, AgentEvent)
+                    else AgentEvent(
+                        thread_id=thread.id,
+                        run_id=active.run_id,
+                        type=AgentEventType.DONE,
                     )
+                )
 
             assistant_text = "".join(text_parts)
             if assistant_text:
@@ -292,6 +295,9 @@ class AgentRunner:
                 active_run_id=None,
                 last_error=last_error,
             )
+
+            # Emit DONE only after MongoDB has persisted the assistant message and final status.
+            await self._push_event(final_done)
 
             if self._active_runs.get(thread.id) is active:
                 self._active_runs.pop(thread.id, None)

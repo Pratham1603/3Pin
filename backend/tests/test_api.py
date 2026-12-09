@@ -1,0 +1,304 @@
+import asyncio
+from copy import deepcopy
+from pathlib import Path
+from typing import Any
+
+import httpx
+from pymongo import DESCENDING, ReturnDocument
+
+from backend.app.agents import AgentRegistry, FakeAdapter
+from backend.app.config import Settings
+from backend.app.main import create_app
+
+
+class _InMemoryCursor:
+    def __init__(self, docs: list[dict[str, Any]]) -> None:
+        self._docs = docs
+        self._sort_spec: list[tuple[str, int]] = []
+        self._limit_value: int | None = None
+
+    def sort(self, key_or_list: list[tuple[str, int]]) -> "_InMemoryCursor":
+        self._sort_spec = list(key_or_list)
+        return self
+
+    def limit(self, length: int) -> "_InMemoryCursor":
+        self._limit_value = length
+        return self
+
+    async def to_list(self, length: int | None = None) -> list[dict[str, Any]]:
+        result = list(self._docs)
+        for field, direction in reversed(self._sort_spec):
+            result.sort(key=lambda d: d[field], reverse=(direction == DESCENDING))
+        cap = self._limit_value if self._limit_value is not None else length
+        if cap is not None:
+            result = result[:cap]
+        return [deepcopy(doc) for doc in result]
+
+
+class _InMemoryCollection:
+    def __init__(self) -> None:
+        self.docs: dict[Any, dict[str, Any]] = {}
+
+    async def insert_one(self, doc: dict[str, Any]) -> None:
+        stored = deepcopy(doc)
+        self.docs[stored["_id"]] = stored
+
+    async def find_one(self, query: dict[str, Any]) -> dict[str, Any] | None:
+        for doc in self.docs.values():
+            if all(doc.get(k) == v for k, v in query.items()):
+                return deepcopy(doc)
+        return None
+
+    def find(self, query: dict[str, Any] | None = None) -> _InMemoryCursor:
+        query = query or {}
+        matched = [
+            deepcopy(doc)
+            for doc in self.docs.values()
+            if all(doc.get(k) == v for k, v in query.items())
+        ]
+        return _InMemoryCursor(matched)
+
+    async def find_one_and_update(
+        self,
+        query: dict[str, Any],
+        update: dict[str, Any],
+        return_document: ReturnDocument = ReturnDocument.BEFORE,
+    ) -> dict[str, Any] | None:
+        for doc_id, doc in self.docs.items():
+            if all(doc.get(k) == v for k, v in query.items()):
+                before = deepcopy(doc)
+                if "$set" in update:
+                    doc.update(deepcopy(update["$set"]))
+                self.docs[doc_id] = doc
+                return deepcopy(doc) if return_document == ReturnDocument.AFTER else before
+        return None
+
+
+class _InMemoryDatabase:
+    def __init__(self) -> None:
+        self.collections: dict[str, _InMemoryCollection] = {}
+
+    def __getitem__(self, name: str) -> _InMemoryCollection:
+        if name not in self.collections:
+            self.collections[name] = _InMemoryCollection()
+        return self.collections[name]
+
+
+class _InMemoryRedisStreams:
+    def __init__(self) -> None:
+        self._streams: dict[str, list[tuple[str, dict[str, str]]]] = {}
+        self._seq = 0
+
+    async def xadd(
+        self,
+        name: str,
+        fields: dict[str, str],
+        maxlen: int | None = None,
+        approximate: bool = True,
+    ) -> str:
+        self._seq += 1
+        stream_id = f"1000-{self._seq}"
+        items = self._streams.setdefault(name, [])
+        items.append((stream_id, dict(fields)))
+        if maxlen is not None and len(items) > maxlen:
+            self._streams[name] = items[-maxlen:]
+        return stream_id
+
+    @staticmethod
+    def _parse_id(stream_id: str) -> tuple[int, int]:
+        ms, seq = stream_id.split("-")
+        return int(ms), int(seq)
+
+    async def xrange(
+        self,
+        name: str,
+        min: str = "-",
+        max: str = "+",
+        count: int | None = None,
+    ) -> list[tuple[str, dict[str, str]]]:
+        items = self._streams.get(name, [])
+        exclusive = min.startswith("(")
+        min_key = min[1:] if exclusive else min
+        result: list[tuple[str, dict[str, str]]] = []
+        for entry_id, fields in items:
+            if min_key != "-":
+                entry_tuple = self._parse_id(entry_id)
+                min_tuple = self._parse_id(min_key)
+                if exclusive and entry_tuple <= min_tuple:
+                    continue
+                if not exclusive and entry_tuple < min_tuple:
+                    continue
+            result.append((entry_id, dict(fields)))
+            if count is not None and len(result) >= count:
+                break
+        return result
+
+
+class _SlowFakeAdapter(FakeAdapter):
+    name = "slow-fake"
+    display_name = "Slow Fake"
+
+    def __init__(self) -> None:
+        super().__init__(step_delay=0.25)
+
+
+def _build_test_app(tmp_path: Path):
+    registry = AgentRegistry()
+    registry.register(FakeAdapter)
+    registry.register(_SlowFakeAdapter)
+    settings = Settings(_env_file=None, allowed_workspace_roots=[str(tmp_path)])
+    db = _InMemoryDatabase()
+    redis = _InMemoryRedisStreams()
+    return create_app(
+        settings,
+        registry=registry,
+        mongo_db=db,
+        redis_client=redis,
+    )
+
+
+async def test_list_agents_and_thread_crud_validation(tmp_path: Path) -> None:
+    """Verify /agents, /threads CRUD, and 404/422 error responses without Docker."""
+    sub_dir = tmp_path / "repo"
+    sub_dir.mkdir()
+    outside_dir = tmp_path.parent
+
+    app = _build_test_app(tmp_path)
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client,
+    ):
+        agents_resp = await client.get("/agents")
+        assert agents_resp.status_code == 200
+        assert [a["name"] for a in agents_resp.json()] == ["fake", "slow-fake"]
+
+        # 422 on unknown agent or outside workspace
+        bad_agent = await client.post(
+            "/threads",
+            json={"title": "Bad", "agent": "does-not-exist", "workspace": str(tmp_path)},
+        )
+        assert bad_agent.status_code == 422
+
+        bad_ws = await client.post(
+            "/threads",
+            json={"title": "Bad WS", "agent": "fake", "workspace": str(outside_dir)},
+        )
+        assert bad_ws.status_code == 422
+
+        # 201 create thread
+        created = await client.post(
+            "/threads",
+            json={"title": "Fix bug", "agent": "fake", "workspace": str(tmp_path)},
+        )
+        assert created.status_code == 201
+        thread_id = created.json()["id"]
+
+        # GET /threads + GET /threads/{id}
+        listed = await client.get("/threads")
+        assert listed.status_code == 200
+        assert [t["id"] for t in listed.json()] == [thread_id]
+
+        detail = await client.get(f"/threads/{thread_id}")
+        assert detail.status_code == 200
+        assert detail.json()["messages"] == []
+
+        assert (await client.get("/threads/missing")).status_code == 404
+
+        # PATCH /threads/{id}
+        patched = await client.patch(
+            f"/threads/{thread_id}",
+            json={"title": "Updated", "agent": "slow-fake", "workspace": str(sub_dir)},
+        )
+        assert patched.status_code == 200
+        assert patched.json()["title"] == "Updated"
+        assert patched.json()["agent"] == "slow-fake"
+        assert patched.json()["workspace"] == str(sub_dir)
+
+        assert (
+            await client.patch(f"/threads/{thread_id}", json={"agent": "bad-agent"})
+        ).status_code == 422
+        assert (
+            await client.patch("/threads/missing", json={"title": "Nope"})
+        ).status_code == 404
+
+
+async def test_message_run_cursor_polling_conflict_and_stop(tmp_path: Path) -> None:
+    """Verify 202 run start, cursor polling, 409 conflicts while running, and stop."""
+    app = _build_test_app(tmp_path)
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client,
+    ):
+        assert (
+            await client.post("/threads/missing/messages", json={"content": "hi"})
+        ).status_code == 404
+        assert (await client.get("/threads/missing/events")).status_code == 404
+        assert (await client.post("/threads/missing/stop")).status_code == 404
+
+        # 1. Complete run with FakeAdapter and poll cursor incrementally
+        t1_resp = await client.post(
+            "/threads",
+            json={"title": "Fast run", "agent": "fake", "workspace": str(tmp_path)},
+        )
+        t1_id = t1_resp.json()["id"]
+
+        msg_resp = await client.post(
+            f"/threads/{t1_id}/messages",
+            json={"content": "Summarize repo"},
+        )
+        assert msg_resp.status_code == 202
+        body = msg_resp.json()
+        assert body["thread_id"] == t1_id
+        assert body["run_id"]
+        assert body["message"]["role"] == "user"
+
+        seen_events = []
+        cursor: str | None = None
+        for _ in range(30):
+            params = {"after": cursor} if cursor else {}
+            ev_resp = await client.get(f"/threads/{t1_id}/events", params=params)
+            assert ev_resp.status_code == 200
+            ev_data = ev_resp.json()
+            seen_events.extend(ev_data["events"])
+            cursor = ev_data["last_id"]
+            if any(e["type"] == "done" for e in seen_events):
+                break
+            await asyncio.sleep(0.05)
+
+        assert any(e["type"] == "done" for e in seen_events)
+        # Polling again with last cursor returns no duplicates
+        again = await client.get(f"/threads/{t1_id}/events", params={"after": cursor})
+        assert again.status_code == 200
+        assert again.json()["events"] == []
+
+        detail = (await client.get(f"/threads/{t1_id}")).json()
+        assert detail["status"] == "idle"
+        assert [m["role"] for m in detail["messages"]] == ["user", "assistant"]
+
+        # 2. While slow run is active: PATCH and second POST /messages return 409, then stop -> stopped
+        t2_resp = await client.post(
+            "/threads",
+            json={"title": "Slow run", "agent": "slow-fake", "workspace": str(tmp_path)},
+        )
+        t2_id = t2_resp.json()["id"]
+
+        start2 = await client.post(f"/threads/{t2_id}/messages", json={"content": "Wait"})
+        assert start2.status_code == 202
+
+        conflict_patch = await client.patch(
+            f"/threads/{t2_id}", json={"agent": "fake"}
+        )
+        assert conflict_patch.status_code == 409
+
+        conflict_msg = await client.post(
+            f"/threads/{t2_id}/messages", json={"content": "Double start"}
+        )
+        assert conflict_msg.status_code == 409
+
+        stop_resp = await client.post(f"/threads/{t2_id}/stop")
+        assert stop_resp.status_code == 200
+        assert stop_resp.json()["status"] == "stopped"
