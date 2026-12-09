@@ -77,6 +77,63 @@ class FakeAcpAgent(Agent):
             except TimeoutError:
                 return PromptResponse(stop_reason="end_turn")
 
+        if "[tool_fail]" in text:
+            await self._conn.session_update(
+                session_id=session_id,
+                update=ToolCallStart(
+                    tool_call_id="tc-real-fail",
+                    title="bash",
+                    kind="execute",
+                    status="pending",
+                ),
+            )
+            await self._conn.session_update(
+                session_id=session_id,
+                update=ToolCallProgress(
+                    tool_call_id="tc-real-fail",
+                    title="bash",
+                    status="failed",
+                    raw_output={"error": "Command failed with exit code 1"},
+                ),
+            )
+            return PromptResponse(stop_reason="end_turn")
+
+        if "[ask_reject_edit]" in text:
+            perm_resp = await self._conn.request_permission(
+                session_id=session_id,
+                tool_call=ToolCallUpdate(
+                    tool_call_id="tc-reject-edit",
+                    title="edit",
+                    kind="edit",
+                    status="pending",
+                    locations=[ToolCallLocation(path="README.md")],
+                    raw_input={"filePath": "README.md"},
+                ),
+                options=[
+                    PermissionOption(option_id="once", name="Allow once", kind="allow_once"),
+                    PermissionOption(option_id="always", name="Always allow", kind="allow_always"),
+                    PermissionOption(option_id="reject", name="Reject", kind="reject_once"),
+                ],
+            )
+            opt_id = getattr(perm_resp.outcome, "option_id", None)
+            if opt_id == "reject":
+                await self._conn.session_update(
+                    session_id=session_id,
+                    update=ToolCallProgress(
+                        tool_call_id="tc-reject-edit",
+                        title="edit",
+                        status="failed",
+                        content=[
+                            ContentToolCallContent(
+                                content=TextContentBlock(
+                                    text="The user rejected permission to use this specific tool call."
+                                )
+                            )
+                        ],
+                    ),
+                )
+            return PromptResponse(stop_reason="end_turn")
+
         if "[ask2]" in text:
             options = [
                 PermissionOption(option_id="once", name="Allow once", kind="allow_once"),

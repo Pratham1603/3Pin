@@ -344,6 +344,57 @@ def test_replay_opencode_ask_permission_fixture() -> None:
     assert "rejected permission" in (failed_bash.tool_output or "").lower()
 
 
+def test_replay_opencode_reject_permission_fixture() -> None:
+    """Replay opencode_reject_permission.jsonl and verify rejected toolCallId maps to denied=True."""
+    path = Path(__file__).resolve().parent / "fixtures" / "acp" / "opencode_reject_permission.jsonl"
+    rejected_tool_ids: set[str] = set()
+    update_events = []
+    stop_reasons: list[str] = []
+
+    for line in path.read_text(encoding="utf-8").splitlines():
+        rec = json.loads(line)
+        msg = rec["message"]
+        if rec["direction"] != "incoming":
+            continue
+        if msg.get("method") == "session/request_permission":
+            perm_ev = parse_acp_permission_request(
+                msg, thread_id="t-rej", run_id="r-rej", request_id="req-rej"
+            )
+            tc_id = perm_ev.metadata["permission"]["tool_call_id"]
+            if tc_id:
+                rejected_tool_ids.add(tc_id)
+        elif msg.get("method") == "session/update":
+            update_events.extend(
+                parse_acp_notification(
+                    msg,
+                    thread_id="t-rej",
+                    run_id="r-rej",
+                    rejected_tool_call_ids=rejected_tool_ids,
+                )
+            )
+        elif isinstance(msg.get("result"), dict) and "stopReason" in msg["result"]:
+            stop_reasons.append(msg["result"]["stopReason"])
+
+    assert stop_reasons == ["end_turn"]
+    denied = next(
+        e for e in update_events if e.type == AgentEventType.TOOL_END and e.metadata.get("denied")
+    )
+    assert denied.is_error is False
+    assert denied.tool_output == "Declined by you"
+    assert not any(e.is_error for e in update_events)
+
+
+async def test_acp_adapter_unrejected_tool_failure_keeps_is_error_true() -> None:
+    """Verify an unrejected failed tool call still produces TOOL_END with is_error=True."""
+    adapter = AcpAdapter(make_fake_acp_config(supports_approvals=True))
+    await adapter.start("Run [tool_fail]", os.getcwd(), AgentSettings(timeout_seconds=10))
+
+    events = await asyncio.wait_for(_collect_all(adapter), timeout=8.0)
+    failed = next(e for e in events if e.type == AgentEventType.TOOL_END)
+    assert failed.is_error is True
+    assert not failed.metadata.get("denied")
+
+
 def _replay_fixture(filename: str) -> tuple[list, list[str]]:
     path = Path(__file__).resolve().parent / "fixtures" / "acp" / filename
     events = []

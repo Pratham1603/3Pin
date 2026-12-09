@@ -539,3 +539,35 @@ async def test_runner_sequential_approvals_double_answer_and_stop(tmp_path: Path
     assert stopped.status == ThreadStatus.STOPPED
     assert stopped.awaiting_approval is False
     assert stopped.pending_approval is None
+
+    # 3. Rejected edit completes as IDLE with a short note (not ERROR)
+    t3 = await thread_repo.create(
+        Thread(id="t-rej-edit", agent="acp-approve", workspace=str(tmp_path))
+    )
+    await runner.start_run(t3.id, "[ask_reject_edit]")
+    req_edit = await _wait_for_pending_request(thread_repo, t3.id)
+    assert req_edit.tool_kind == "edit"
+    await runner.submit_approval(t3.id, req_edit.request_id, "decline")
+    await runner.wait_for_run(t3.id, timeout=8.0)
+
+    t3_done = await thread_repo.get(t3.id)
+    assert t3_done is not None
+    assert t3_done.status == ThreadStatus.IDLE
+    assert t3_done.last_error is None
+    t3_events = await runner.list_events(t3.id)
+    denied_end = next(e for e in t3_events if e.type == AgentEventType.TOOL_END)
+    assert denied_end.metadata.get("denied") is True
+    assert denied_end.tool_output == "Declined by you"
+    t3_msgs = await message_repo.list_by_thread(t3.id)
+    assert len(t3_msgs) == 1
+    assert "Declined by you (edit)." in t3_msgs[0].content
+
+    # 4. Unrejected failed tool still ends as ERROR
+    t4 = await thread_repo.create(
+        Thread(id="t-true-fail", agent="acp-approve", workspace=str(tmp_path))
+    )
+    await runner.start_run(t4.id, "[tool_fail]")
+    await runner.wait_for_run(t4.id, timeout=8.0)
+    t4_done = await thread_repo.get(t4.id)
+    assert t4_done is not None
+    assert t4_done.status == ThreadStatus.ERROR
