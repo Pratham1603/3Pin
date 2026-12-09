@@ -1,0 +1,165 @@
+import os
+from typing import Any
+
+import httpx
+
+
+class ApiClientError(Exception):
+    """User-friendly error raised when a backend API request fails."""
+
+    def __init__(self, message: str, *, status_code: int | None = None) -> None:
+        super().__init__(message)
+        self.message = message
+        self.status_code = status_code
+
+
+class AgentHubClient:
+    """Synchronous REST client used by the Streamlit UI to talk to FastAPI."""
+
+    def __init__(
+        self,
+        base_url: str | None = None,
+        *,
+        timeout: float = 10.0,
+        client: httpx.Client | None = None,
+    ) -> None:
+        resolved_url = base_url or os.environ.get("AGENTHUB_API_URL", "http://127.0.0.1:8000")
+        self.base_url = resolved_url.rstrip("/")
+        self._owns_client = client is None
+        self._client = client or httpx.Client(
+            base_url=self.base_url,
+            timeout=timeout,
+            trust_env=False,
+        )
+
+    def close(self) -> None:
+        """Close the underlying httpx Client if owned by this instance."""
+        if self._owns_client:
+            self._client.close()
+
+    def _extract_error_message(self, response: httpx.Response) -> str:
+        """Extract a clean human-readable message from an HTTP error response."""
+        detail: str | None = None
+        try:
+            payload = response.json()
+            if isinstance(payload, dict) and "detail" in payload:
+                raw_detail = payload["detail"]
+                detail = raw_detail if isinstance(raw_detail, str) else str(raw_detail)
+        except Exception:
+            detail = None
+
+        code = response.status_code
+        if code == 404:
+            return detail or "Requested thread was not found."
+        if code == 409:
+            return detail or "Action not allowed while a run is in progress."
+        if code == 422:
+            return detail or "Invalid agent or workspace path."
+        return detail or f"Server returned HTTP {code}."
+
+    def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        json_body: dict[str, Any] | None = None,
+        params: dict[str, Any] | None = None,
+    ) -> Any:
+        """Execute an HTTP request and map transport/HTTP failures to ApiClientError."""
+        try:
+            response = self._client.request(method, path, json=json_body, params=params)
+        except httpx.ConnectError as exc:
+            raise ApiClientError(
+                f"Cannot reach AgentHub backend at {self.base_url}. Is FastAPI running?"
+            ) from exc
+        except httpx.TimeoutException as exc:
+            raise ApiClientError(
+                f"Request to AgentHub backend timed out ({method} {path})."
+            ) from exc
+        except httpx.HTTPError as exc:
+            raise ApiClientError(f"Network error contacting backend: {exc}") from exc
+
+        if response.status_code >= 400:
+            raise ApiClientError(
+                self._extract_error_message(response),
+                status_code=response.status_code,
+            )
+
+        return response.json()
+
+    def health(self) -> dict[str, Any]:
+        """Check backend health status."""
+        return dict(self._request("GET", "/health"))
+
+    def list_agents(self) -> list[dict[str, Any]]:
+        """Fetch available agents and their capabilities from GET /agents."""
+        return list(self._request("GET", "/agents"))
+
+    def list_threads(self) -> list[dict[str, Any]]:
+        """Fetch all threads ordered by most recently updated."""
+        return list(self._request("GET", "/threads"))
+
+    def create_thread(
+        self,
+        *,
+        title: str = "New thread",
+        agent: str = "fake",
+        workspace: str = ".",
+    ) -> dict[str, Any]:
+        """Create a new thread via POST /threads."""
+        return dict(
+            self._request(
+                "POST",
+                "/threads",
+                json_body={"title": title, "agent": agent, "workspace": workspace},
+            )
+        )
+
+    def get_thread(self, thread_id: str) -> dict[str, Any]:
+        """Fetch thread details and persisted messages via GET /threads/{id}."""
+        return dict(self._request("GET", f"/threads/{thread_id}"))
+
+    def update_thread(
+        self,
+        thread_id: str,
+        *,
+        title: str | None = None,
+        agent: str | None = None,
+        workspace: str | None = None,
+    ) -> dict[str, Any]:
+        """Update thread configuration via PATCH /threads/{id}."""
+        body: dict[str, Any] = {}
+        if title is not None:
+            body["title"] = title
+        if agent is not None:
+            body["agent"] = agent
+        if workspace is not None:
+            body["workspace"] = workspace
+        return dict(self._request("PATCH", f"/threads/{thread_id}", json_body=body))
+
+    def send_message(self, thread_id: str, content: str) -> dict[str, Any]:
+        """Save a user message and start an agent run via POST /threads/{id}/messages."""
+        return dict(
+            self._request(
+                "POST",
+                f"/threads/{thread_id}/messages",
+                json_body={"content": content},
+            )
+        )
+
+    def get_events(
+        self,
+        thread_id: str,
+        *,
+        after: str | None = None,
+        limit: int = 200,
+    ) -> dict[str, Any]:
+        """Poll live events after the given Redis Stream cursor."""
+        params: dict[str, Any] = {"limit": limit}
+        if after is not None:
+            params["after"] = after
+        return dict(self._request("GET", f"/threads/{thread_id}/events", params=params))
+
+    def stop_thread(self, thread_id: str) -> dict[str, Any]:
+        """Stop an active run on the thread via POST /threads/{id}/stop."""
+        return dict(self._request("POST", f"/threads/{thread_id}/stop"))

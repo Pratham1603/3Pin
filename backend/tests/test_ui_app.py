@@ -1,0 +1,148 @@
+from pathlib import Path
+from typing import Any
+
+from streamlit.testing.v1 import AppTest
+
+from ui.api_client import ApiClientError
+
+APP_PATH = str(Path(__file__).resolve().parents[2] / "ui" / "app.py")
+
+
+class _FakeApiClient:
+    """In-memory mock matching AgentHubClient for Streamlit AppTest."""
+
+    def __init__(self, *, fail_on_load: bool = False) -> None:
+        self.fail_on_load = fail_on_load
+        self.agents: list[dict[str, Any]] = [
+            {
+                "name": "fake",
+                "display_name": "Fake Agent",
+                "capabilities": {"supports_streaming": True, "supports_stop": True},
+                "available": True,
+            }
+        ]
+        self.threads: dict[str, dict[str, Any]] = {
+            "t1": {
+                "id": "t1",
+                "title": "Fix login bug",
+                "agent": "fake",
+                "workspace": ".",
+                "status": "idle",
+                "active_run_id": None,
+                "last_error": None,
+                "messages": [
+                    {"role": "user", "content": "Hello agent"},
+                    {"role": "assistant", "content": "Hello user"},
+                ],
+            }
+        }
+        self.sent_messages: list[tuple[str, str]] = []
+
+    def list_agents(self) -> list[dict[str, Any]]:
+        if self.fail_on_load:
+            raise ApiClientError("Cannot reach AgentHub backend at http://127.0.0.1:8000.")
+        return self.agents
+
+    def list_threads(self) -> list[dict[str, Any]]:
+        return list(self.threads.values())
+
+    def get_thread(self, thread_id: str) -> dict[str, Any]:
+        return self.threads[thread_id]
+
+    def create_thread(
+        self, *, title: str = "New thread", agent: str = "fake", workspace: str = "."
+    ) -> dict[str, Any]:
+        tid = f"t{len(self.threads) + 1}"
+        thread = {
+            "id": tid,
+            "title": title,
+            "agent": agent,
+            "workspace": workspace,
+            "status": "idle",
+            "active_run_id": None,
+            "last_error": None,
+            "messages": [],
+        }
+        self.threads[tid] = thread
+        return thread
+
+    def update_thread(self, thread_id: str, **kwargs: Any) -> dict[str, Any]:
+        for k, v in kwargs.items():
+            if v is not None:
+                self.threads[thread_id][k] = v
+        return self.threads[thread_id]
+
+    def send_message(self, thread_id: str, content: str) -> dict[str, Any]:
+        self.sent_messages.append((thread_id, content))
+        self.threads[thread_id]["messages"].append({"role": "user", "content": content})
+        self.threads[thread_id]["status"] = "running"
+        self.threads[thread_id]["active_run_id"] = "run-1"
+        return {"thread_id": thread_id, "run_id": "run-1"}
+
+    def get_events(
+        self, thread_id: str, *, after: str | None = None, limit: int = 200
+    ) -> dict[str, Any]:
+        return {
+            "thread_id": thread_id,
+            "events": [
+                {
+                    "id": "1-0",
+                    "thread_id": thread_id,
+                    "run_id": "run-1",
+                    "type": "status",
+                    "text": "Working...",
+                }
+            ],
+            "last_id": "1-0",
+        }
+
+    def stop_thread(self, thread_id: str) -> dict[str, Any]:
+        self.threads[thread_id]["status"] = "stopped"
+        self.threads[thread_id]["active_run_id"] = None
+        return self.threads[thread_id]
+
+
+def test_streamlit_app_loads_and_shows_sidebar_tabs_and_messages() -> None:
+    """Verify ui/app.py renders without exceptions, showing threads, tabs, and placeholder."""
+    at = AppTest.from_file(APP_PATH)
+    at.session_state["api_client"] = _FakeApiClient()
+    at.run()
+
+    assert not at.exception
+    assert any("Fix login bug" in h.value for h in at.header)
+    assert any("coming in Phase 6" in info.value for info in at.info)
+    assert len(at.sidebar.button) >= 2  # "+ New thread" + "t1"
+    assert len(at.sidebar.selectbox) == 1
+    assert len(at.sidebar.text_input) == 1
+    assert len(at.chat_input) == 1
+
+
+def test_streamlit_app_creates_thread_and_submits_message() -> None:
+    """Verify clicking + New thread creates a thread and chat_input sends a prompt."""
+    fake_client = _FakeApiClient()
+    at = AppTest.from_file(APP_PATH)
+    at.session_state["api_client"] = fake_client
+    at.run()
+
+    # Click "+ New thread"
+    at.sidebar.button[0].click().run()
+    assert not at.exception
+    assert len(fake_client.threads) == 2
+    assert at.session_state["selected_thread_id"] == "t2"
+
+    # Submit a prompt in the new thread
+    at.chat_input[0].set_value("Build tests").run()
+    assert not at.exception
+    assert fake_client.sent_messages == [("t2", "Build tests")]
+    # Thread is now running, so Stop button is visible
+    assert any(btn.label == "Stop" for btn in at.button)
+
+
+def test_streamlit_app_shows_friendly_error_when_backend_down() -> None:
+    """Verify unreachable backend displays st.error rather than an uncaught exception."""
+    at = AppTest.from_file(APP_PATH)
+    at.session_state["api_client"] = _FakeApiClient(fail_on_load=True)
+    at.run()
+
+    assert not at.exception
+    assert any("Cannot reach AgentHub backend" in err.value for err in at.error)

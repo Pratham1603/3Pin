@@ -1,0 +1,90 @@
+import httpx
+import pytest
+
+from ui.api_client import AgentHubClient, ApiClientError
+
+
+def _make_client(handler) -> AgentHubClient:
+    transport = httpx.MockTransport(handler)
+    raw = httpx.Client(transport=transport, base_url="http://127.0.0.1:8000")
+    return AgentHubClient(base_url="http://127.0.0.1:8000", client=raw)
+
+
+def test_api_client_success_endpoints() -> None:
+    """Verify AgentHubClient calls expected paths, payloads, and query params."""
+    seen: list[tuple[str, str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.method, request.url.path, request.url.query.decode()))
+        if request.url.path == "/agents":
+            return httpx.Response(200, json=[{"name": "fake", "display_name": "Fake Agent"}])
+        if request.url.path == "/threads" and request.method == "POST":
+            return httpx.Response(201, json={"id": "t1", "title": "New thread", "status": "idle"})
+        if request.url.path == "/threads" and request.method == "GET":
+            return httpx.Response(200, json=[{"id": "t1", "title": "New thread"}])
+        if request.url.path == "/threads/t1" and request.method == "GET":
+            return httpx.Response(200, json={"id": "t1", "messages": []})
+        if request.url.path == "/threads/t1" and request.method == "PATCH":
+            return httpx.Response(200, json={"id": "t1", "agent": "fake", "workspace": "."})
+        if request.url.path == "/threads/t1/messages":
+            return httpx.Response(202, json={"thread_id": "t1", "run_id": "r1"})
+        if request.url.path == "/threads/t1/events":
+            return httpx.Response(200, json={"thread_id": "t1", "events": [], "last_id": "10-0"})
+        if request.url.path == "/threads/t1/stop":
+            return httpx.Response(200, json={"id": "t1", "status": "stopped"})
+        return httpx.Response(404, json={"detail": "Not found"})
+
+    client = _make_client(handler)
+    assert client.list_agents()[0]["name"] == "fake"
+    assert client.create_thread()["id"] == "t1"
+    assert len(client.list_threads()) == 1
+    assert client.get_thread("t1")["id"] == "t1"
+    assert client.update_thread("t1", agent="fake")["agent"] == "fake"
+    assert client.send_message("t1", "hello")["run_id"] == "r1"
+    ev = client.get_events("t1", after="9-0")
+    assert ev["last_id"] == "10-0"
+    assert client.stop_thread("t1")["status"] == "stopped"
+
+    assert ("GET", "/threads/t1/events", "limit=200&after=9-0") in seen
+
+
+@pytest.mark.parametrize(
+    ("status_code", "detail", "expected"),
+    [
+        (404, "Thread not found: x", "Thread not found: x"),
+        (409, "Thread is already running", "Thread is already running"),
+        (422, "Invalid workspace path", "Invalid workspace path"),
+    ],
+)
+def test_api_client_maps_http_errors(status_code: int, detail: str, expected: str) -> None:
+    """Verify 404/409/422 errors produce clean ApiClientError messages."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(status_code, json={"detail": detail})
+
+    client = _make_client(handler)
+    with pytest.raises(ApiClientError) as exc_info:
+        client.get_thread("x")
+
+    assert exc_info.value.status_code == status_code
+    assert expected in exc_info.value.message
+
+
+def test_api_client_maps_connection_and_timeout_errors() -> None:
+    """Verify connection refused and timeouts become user-friendly ApiClientError."""
+
+    def conn_error_handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("Connection refused", request=request)
+
+    def timeout_handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("Timed out", request=request)
+
+    c1 = _make_client(conn_error_handler)
+    with pytest.raises(ApiClientError) as exc1:
+        c1.list_threads()
+    assert "Cannot reach AgentHub backend" in exc1.value.message
+
+    c2 = _make_client(timeout_handler)
+    with pytest.raises(ApiClientError) as exc2:
+        c2.list_threads()
+    assert "timed out" in exc2.value.message.lower()

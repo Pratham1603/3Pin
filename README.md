@@ -23,15 +23,25 @@ A local-first web UI and FastAPI backend that controls multiple coding-agent CLI
    ```bash
    docker compose up -d
    ```
-4. Start the FastAPI backend:
+
+## Run the App
+
+1. **Terminal 1 — Start the FastAPI backend** (bound to `127.0.0.1:8000`):
    ```bash
-   uv run uvicorn backend.app.main:app --host 127.0.0.1 --port 8000 --reload
+   uv run uvicorn backend.app.main:app --host 127.0.0.1 --port 8000
    ```
-5. Check health:
+   Verify health:
    ```bash
    curl http://127.0.0.1:8000/health
    ```
-6. Run tests:
+
+2. **Terminal 2 — Start the Streamlit UI**:
+   ```bash
+   uv run streamlit run ui/app.py
+   ```
+   Open [http://localhost:8501](http://localhost:8501) in your browser.
+
+3. **Run tests**:
    ```bash
    uv run pytest -v
    ```
