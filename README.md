@@ -1,3 +1,9 @@
+<div align="center">
+
+<img src="https://github.com/user-attachments/assets/d71fa4ab-b4d3-40c9-aa34-5cd80453c0db" alt="3PIN" width="100%" />
+
+<br/>
+
 # 3PIN
 
 A local-first web UI and FastAPI control plane for driving multiple coding-agent CLIs from a single interface using the **Agent Client Protocol (ACP)**. 3PIN does not resell tokens or call model APIs itself—it spawns locally installed, already signed-in agent CLIs via `stdio` subprocesses.
