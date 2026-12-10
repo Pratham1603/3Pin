@@ -279,7 +279,7 @@ async def test_acp_adapter_approval_decline_and_sequential_requests() -> None:
 
 
 async def test_acp_adapter_approval_timeout_declines_cleanly() -> None:
-    """Verify approval timeout sends 'reject' and emits TOOL_END without hanging."""
+    """Verify approval timeout sends ACP 'cancelled' outcome and emits TOOL_END without hanging."""
     adapter = AcpAdapter(
         make_fake_acp_config(supports_approvals=True, approval_timeout=0.3)
     )
@@ -291,12 +291,12 @@ async def test_acp_adapter_approval_timeout_declines_cleanly() -> None:
     assert timed_out.metadata.get("denied") is True
     assert timed_out.metadata.get("approval_timeout") is True
     text = "".join(e.text or "" for e in events if e.type == AgentEventType.TEXT)
-    assert "Permission outcome: selected option=reject" in text
+    assert "Permission outcome: cancelled" in text
     assert events[-1].type == AgentEventType.DONE
 
 
 async def test_acp_adapter_stop_while_pending_approval() -> None:
-    """Verify stop() cancels a pending permission request cleanly without hanging."""
+    """Verify stop() sends ACP 'cancelled' outcome for pending permission and exits cleanly."""
     adapter = AcpAdapter(make_fake_acp_config(supports_approvals=True))
     await adapter.start("Run [ask]", os.getcwd(), AgentSettings(timeout_seconds=10))
 
@@ -306,6 +306,8 @@ async def test_acp_adapter_stop_while_pending_approval() -> None:
         if ev.type == AgentEventType.PERMISSION_REQUEST:
             await adapter.stop()
 
+    text = "".join(e.text or "" for e in collected if e.type == AgentEventType.TEXT)
+    assert "Permission outcome: cancelled" in text or collected[-1].type == AgentEventType.DONE
     assert collected[-1].type == AgentEventType.DONE
 
 

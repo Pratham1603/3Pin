@@ -412,7 +412,7 @@ def parse_acp_notification(
 class _PendingPermission:
     """In-flight permission request waiting for a user decision."""
 
-    future: asyncio.Future[Literal["approve", "decline"]]
+    future: asyncio.Future[Literal["approve", "decline", "cancel"]]
     allow_once_id: str
     reject_once_id: str
     title: str
@@ -488,7 +488,9 @@ class _AdapterAcpClient(Client):
             return RequestPermissionResponse(outcome=DeniedOutcome())
 
         loop = asyncio.get_running_loop()
-        future: asyncio.Future[Literal["approve", "decline"]] = loop.create_future()
+        future: asyncio.Future[Literal["approve", "decline", "cancel"]] = (
+            loop.create_future()
+        )
         self._pending_permissions[request_id] = _PendingPermission(
             future=future,
             allow_once_id=allow_once_id,
@@ -518,7 +520,7 @@ class _AdapterAcpClient(Client):
                 self._rejected_tool_call_ids.add(tool_call_id)
             timeout_msg = (
                 f"Approval timed out after {self._approval_timeout_seconds:g}s; "
-                f"declined '{title}'."
+                f"cancelled '{title}'."
             )
             await self._queue.put(
                 AgentEvent(
@@ -545,20 +547,30 @@ class _AdapterAcpClient(Client):
                     },
                 )
             )
-            return RequestPermissionResponse(
-                outcome=AllowedOutcome(option_id=reject_once_id)
-            )
+            return RequestPermissionResponse(outcome=DeniedOutcome())
         except asyncio.CancelledError:
             self._pending_permissions.pop(request_id, None)
             self._resolved_permission_ids.add(request_id)
             if isinstance(tool_call_id, str) and tool_call_id:
                 self._rejected_tool_call_ids.add(tool_call_id)
-            return RequestPermissionResponse(
-                outcome=AllowedOutcome(option_id=reject_once_id)
-            )
+            return RequestPermissionResponse(outcome=DeniedOutcome())
 
         self._pending_permissions.pop(request_id, None)
         self._resolved_permission_ids.add(request_id)
+
+        if decision == "cancel":
+            if isinstance(tool_call_id, str) and tool_call_id:
+                self._rejected_tool_call_ids.add(tool_call_id)
+            await self._queue.put(
+                AgentEvent(
+                    thread_id=self._thread_id,
+                    run_id=self._run_id,
+                    type=AgentEventType.STATUS,
+                    text=f"Cancelled pending approval: {payload['summary']}",
+                    metadata={"request_id": request_id, "decision": "cancel"},
+                )
+            )
+            return RequestPermissionResponse(outcome=DeniedOutcome())
 
         if decision == "approve":
             await self._queue.put(
@@ -914,13 +926,13 @@ class AcpAdapter(AgentAdapter):
         pending.future.set_result(decision)
 
     async def stop(self) -> None:
-        """Reject any pending permission requests, send ACP cancel, and exit cleanly."""
+        """Cancel any pending permission requests, send ACP cancel, and exit cleanly."""
         self._stop_requested = True
         for req_id, pending in list(self._pending_permissions.items()):
             self._pending_permissions.pop(req_id, None)
             self._resolved_permission_ids.add(req_id)
             if not pending.future.done():
-                pending.future.set_result("decline")
+                pending.future.set_result("cancel")
 
         await self._send_cancel()
 
