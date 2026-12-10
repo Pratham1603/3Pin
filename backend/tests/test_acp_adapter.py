@@ -13,6 +13,7 @@ from backend.app.agents import (
     AgentCapabilities,
     AgentRegistry,
     PermissionAlreadyResolvedError,
+    build_agent_env,
     parse_acp_notification,
     parse_acp_permission_request,
     resolve_command,
@@ -49,6 +50,21 @@ def make_fake_acp_config(
         stop_timeout_seconds=2.0,
         approval_timeout_seconds=approval_timeout,
     )
+
+
+def test_build_agent_env_allowlist_strips_unrelated_secrets(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify build_agent_env passes only allowlisted vars plus config env."""
+    monkeypatch.setenv("API_TOKEN", "should-not-leak")
+    monkeypatch.setenv("MONGO_URI", "mongodb://secret")
+    monkeypatch.setenv("PATH", "/usr/bin")
+    monkeypatch.setenv("TEMP", "/tmp")
+
+    env = build_agent_env({"OPENCODE_PERMISSION": '{"edit":"ask","bash":"ask"}'})
+    assert "API_TOKEN" not in env
+    assert "MONGO_URI" not in env
+    assert env["PATH"] == "/usr/bin"
+    assert env["TEMP"] == "/tmp"
+    assert env["OPENCODE_PERMISSION"] == '{"edit":"ask","bash":"ask"}'
 
 
 def test_resolve_command_and_missing_binary() -> None:

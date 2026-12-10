@@ -64,6 +64,37 @@ class AcpAgentConfig(BaseModel):
     approval_timeout_seconds: float = Field(default=120.0, gt=0)
 
 
+DEFAULT_SUBPROCESS_ENV_VARS: tuple[str, ...] = (
+    "PATH",
+    "PATHEXT",
+    "USERPROFILE",
+    "HOME",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "TEMP",
+    "TMP",
+    "SYSTEMROOT",
+    "SYSTEMDRIVE",
+    "ComSpec",
+    "USERNAME",
+    "PROCESSOR_ARCHITECTURE",
+)
+
+
+def build_agent_env(extra_env: dict[str, str] | None = None) -> dict[str, str]:
+    """Build a minimal subprocess env from an explicit allowlist plus agent config."""
+    env: dict[str, str] = {}
+    for key in DEFAULT_SUBPROCESS_ENV_VARS:
+        value = os.environ.get(key)
+        if value is not None:
+            env[key] = value
+    if extra_env:
+        env.update(extra_env)
+    return env
+
+
 def resolve_command(command: str) -> str:
     """Resolve an executable name or path safely without shell invocation.
 
@@ -708,8 +739,7 @@ class AcpAdapter(AgentAdapter):
                 pending_permissions=self._pending_permissions,
                 resolved_permission_ids=self._resolved_permission_ids,
             )
-            proc_env = dict(os.environ)
-            proc_env.update(self._config.env)
+            proc_env = build_agent_env(self._config.env)
 
             async with spawn_agent_process(
                 client,

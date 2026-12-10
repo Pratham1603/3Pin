@@ -30,7 +30,11 @@ from acp.schema import (  # noqa: E402
     TextContentBlock,
 )
 
-from backend.app.agents import create_default_registry, resolve_command  # noqa: E402
+from backend.app.agents import (  # noqa: E402
+    build_agent_env,
+    create_default_registry,
+    resolve_command,
+)
 
 
 class _CaptureClient(Client):
@@ -157,8 +161,7 @@ async def capture_session(
         raise FileNotFoundError(f"Workspace folder does not exist: {workspace}")
 
     executable = resolve_command(config.command)
-    proc_env = dict(os.environ)
-    proc_env.update(config.env)
+    proc_env = build_agent_env(config.env)
     if ask_permissions:
         proc_env["OPENCODE_PERMISSION"] = '{"edit":"ask","bash":"ask"}'
 
