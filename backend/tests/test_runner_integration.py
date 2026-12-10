@@ -61,7 +61,7 @@ class _CrashingLiveAdapter(AgentAdapter):
 
 async def _connect_live_deps(tmp_path: Path):
     base = Settings(_env_file=".env")
-    test_db_name = f"agenthub_test_{uuid4().hex[:8]}"
+    test_db_name = f"3pin_test_{uuid4().hex[:8]}"
     settings = Settings(
         _env_file=None,
         mongo_uri=base.mongo_uri,

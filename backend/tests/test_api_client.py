@@ -1,17 +1,17 @@
 import httpx
 import pytest
 
-from ui.api_client import AgentHubClient, ApiClientError
+from ui.api_client import ApiClientError, ThreePinClient
 
 
-def _make_client(handler) -> AgentHubClient:
+def _make_client(handler) -> ThreePinClient:
     transport = httpx.MockTransport(handler)
     raw = httpx.Client(transport=transport, base_url="http://127.0.0.1:8000")
-    return AgentHubClient(base_url="http://127.0.0.1:8000", client=raw)
+    return ThreePinClient(base_url="http://127.0.0.1:8000", client=raw)
 
 
 def test_api_client_success_endpoints() -> None:
-    """Verify AgentHubClient calls expected paths, payloads, and query params."""
+    """Verify ThreePinClient calls expected paths, payloads, and query params."""
     seen: list[tuple[str, str, str]] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -93,7 +93,7 @@ def test_api_client_maps_http_errors(status_code: int, detail: str, expected: st
 
 
 def test_api_client_sends_bearer_token_when_configured() -> None:
-    """Verify AgentHubClient attaches Authorization: Bearer when api_token is set."""
+    """Verify ThreePinClient attaches Authorization: Bearer when api_token is set."""
     captured_auth: list[str | None] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -101,7 +101,7 @@ def test_api_client_sends_bearer_token_when_configured() -> None:
         return httpx.Response(200, json=[])
 
     raw = httpx.Client(transport=httpx.MockTransport(handler), base_url="http://127.0.0.1:8000")
-    client = AgentHubClient(base_url="http://127.0.0.1:8000", api_token="tok-123", client=raw)
+    client = ThreePinClient(base_url="http://127.0.0.1:8000", api_token="tok-123", client=raw)
     client.list_threads()
     client.set_api_token(None)
     client.list_threads()
@@ -121,7 +121,7 @@ def test_api_client_maps_connection_and_timeout_errors() -> None:
     c1 = _make_client(conn_error_handler)
     with pytest.raises(ApiClientError) as exc1:
         c1.list_threads()
-    assert "Cannot reach AgentHub backend" in exc1.value.message
+    assert "Cannot reach 3PIN backend" in exc1.value.message
 
     c2 = _make_client(timeout_handler)
     with pytest.raises(ApiClientError) as exc2:

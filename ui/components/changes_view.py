@@ -2,10 +2,10 @@ from typing import Any
 
 import streamlit as st
 
-from ui.api_client import AgentHubClient, ApiClientError
+from ui.api_client import ThreePinClient, ApiClientError
 
 
-def render_changes_tab(client: AgentHubClient, thread: dict[str, Any]) -> None:
+def render_changes_tab(client: ThreePinClient, thread: dict[str, Any]) -> None:
     """Render the read-only git diff and untracked files for the active thread."""
     thread_id = thread["id"]
     cache_key = (thread_id, thread.get("status"), str(thread.get("updated_at")))

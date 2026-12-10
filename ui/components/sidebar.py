@@ -2,7 +2,7 @@ from typing import Any
 
 import streamlit as st
 
-from ui.api_client import AgentHubClient, ApiClientError
+from ui.api_client import ApiClientError, ThreePinClient
 
 _STATUS_BADGE_MAP: dict[str, str] = {
     "idle": "idle",
@@ -20,14 +20,14 @@ def reset_stream_state() -> None:
 
 
 def render_sidebar(
-    client: AgentHubClient,
+    client: ThreePinClient,
     agents: list[dict[str, Any]],
     threads: list[dict[str, Any]],
     active_thread: dict[str, Any] | None,
 ) -> None:
-    """Render the AgentHub sidebar with thread management and thread settings."""
+    """Render the 3PIN sidebar with thread management and thread settings."""
     with st.sidebar:
-        st.title("AgentHub")
+        st.title("3PIN")
 
         agent_names = [a["name"] for a in agents] or ["fake"]
         agent_labels = {a["name"]: a.get("display_name", a["name"]) for a in agents}

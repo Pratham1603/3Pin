@@ -9,7 +9,7 @@ APP_PATH = str(Path(__file__).resolve().parents[2] / "ui" / "app.py")
 
 
 class _FakeApiClient:
-    """In-memory mock matching AgentHubClient for Streamlit AppTest."""
+    """In-memory mock matching ThreePinClient for Streamlit AppTest."""
 
     def __init__(
         self,
@@ -61,7 +61,7 @@ class _FakeApiClient:
                     "Authentication failed: missing or invalid API token.",
                     status_code=401,
                 )
-            raise ApiClientError("Cannot reach AgentHub backend at http://127.0.0.1:8000.")
+            raise ApiClientError("Cannot reach 3PIN backend at http://127.0.0.1:8000.")
         return self.agents
 
     def list_threads(self) -> list[dict[str, Any]]:
@@ -247,7 +247,7 @@ def test_streamlit_app_shows_friendly_error_when_backend_down() -> None:
     at.run()
 
     assert not at.exception
-    assert any("Cannot reach AgentHub backend" in err.value for err in at.error)
+    assert any("Cannot reach 3PIN backend" in err.value for err in at.error)
 
 
 def test_streamlit_app_renders_approval_card_and_submits_decision() -> None:

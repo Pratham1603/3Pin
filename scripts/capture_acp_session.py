@@ -194,8 +194,8 @@ async def capture_session(
                     protocol_version=PROTOCOL_VERSION,
                     client_capabilities=ClientCapabilities(),
                     client_info=Implementation(
-                        name="agenthub-capture",
-                        title="AgentHub Capture",
+                        name="3pin-capture",
+                        title="3PIN Capture",
                         version="0.1.0",
                     ),
                 )

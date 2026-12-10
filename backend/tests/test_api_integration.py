@@ -14,7 +14,7 @@ from backend.app.main import create_app
 async def test_live_api_end_to_end_with_docker_mongo_and_redis(tmp_path: Path) -> None:
     """Live end-to-end API flow using real MongoDB and Redis containers."""
     base = Settings(_env_file=".env")
-    test_db = f"agenthub_api_test_{uuid4().hex[:8]}"
+    test_db = f"3pin_api_test_{uuid4().hex[:8]}"
     settings = Settings(
         _env_file=None,
         mongo_uri=base.mongo_uri,

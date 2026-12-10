@@ -455,7 +455,7 @@ async def test_new_thread_auto_titled_from_first_prompt(tmp_path: Path) -> None:
         ).json()
         assert t_default["title"] == "New thread"
 
-        long_prompt = "Edit   README.md\nand add this exact line at the bottom: Hello from AgentHub"
+        long_prompt = "Edit   README.md\nand add this exact line at the bottom: Hello from 3PIN"
         resp = await client.post(
             f"/threads/{t_default['id']}/messages",
             json={"content": long_prompt},

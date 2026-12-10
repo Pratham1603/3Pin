@@ -1,6 +1,6 @@
-# AgentHub
+# 3PIN
 
-A local-first web UI and FastAPI control plane for driving multiple coding-agent CLIs from a single interface using the **Agent Client Protocol (ACP)**. AgentHub does not resell tokens or call model APIs itself—it spawns locally installed, already signed-in agent CLIs via `stdio` subprocesses.
+A local-first web UI and FastAPI control plane for driving multiple coding-agent CLIs from a single interface using the **Agent Client Protocol (ACP)**. 3PIN does not resell tokens or call model APIs itself—it spawns locally installed, already signed-in agent CLIs via `stdio` subprocesses.
 
 > **Safety Warning:** Coding agents can read files, edit files, and run shell commands inside the thread's project folder.
 > - OpenCode is launched with per-process `OPENCODE_PERMISSION={"edit":"ask","bash":"ask"}` (without modifying your global OpenCode config), so file edits and shell commands require an explicit **Approve** (`once`) or **Decline** (`reject`) click in the UI (never "always allow", and unanswered requests time out and decline after 120 seconds).
@@ -55,16 +55,16 @@ FastAPI Backend (backend/app/main.py)  [optional Bearer auth via API_TOKEN]
 
 | Variable | Default | Description |
 |---|---|---|
-| `APP_NAME` | `AgentHub` | FastAPI application title. |
+| `APP_NAME` | `3PIN` | FastAPI application title. |
 | `HOST` | `127.0.0.1` | Bind address for the FastAPI server. |
 | `PORT` | `8000` | Port for the FastAPI server. |
 | `MONGO_URI` | `mongodb://127.0.0.1:27017` | MongoDB connection URI. |
-| `MONGO_DB` | `agenthub` | MongoDB database name. |
+| `MONGO_DB` | `3pin` | MongoDB database name. |
 | `REDIS_URL` | `redis://127.0.0.1:6379/0` | Redis connection URL for live event streams. |
 | `ALLOWED_WORKSPACE_ROOTS` | `.` | Comma-separated or JSON list of allowed root directories for thread workspaces and git diffs. |
 | `API_TOKEN` | *(empty / off)* | Optional single bearer token (`Authorization: Bearer <token>`). Off by default for local use. Leave `/health` open. |
-| `AGENTHUB_API_URL` | `http://127.0.0.1:8000` | Backend base URL used by the Streamlit UI. |
-| `AGENTHUB_API_TOKEN` | *(empty)* | Bearer token sent by the Streamlit UI when `API_TOKEN` is enabled on the backend. |
+| `THREE_PIN_API_URL` | `http://127.0.0.1:8000` | Backend base URL used by the Streamlit UI. |
+| `THREE_PIN_API_TOKEN` | *(empty)* | Bearer token sent by the Streamlit UI when `API_TOKEN` is enabled on the backend. |
 
 ---
 
@@ -89,7 +89,7 @@ FastAPI Backend (backend/app/main.py)  [optional Bearer auth via API_TOKEN]
 
 ## OpenCode Setup
 
-AgentHub registers **OpenCode (`1.19.6`)** in [registry.py](backend/app/agents/registry.py) using `opencode acp`:
+3PIN registers **OpenCode (`1.19.6`)** in [registry.py](backend/app/agents/registry.py) using `opencode acp`:
 
 1. Verify OpenCode is installed and signed in on your machine:
    ```bash
@@ -98,14 +98,14 @@ AgentHub registers **OpenCode (`1.19.6`)** in [registry.py](backend/app/agents/r
    ```
    *(Sign in from your own terminal with `opencode auth login` if you have not already.)*
 2. Add your sandbox folder to `ALLOWED_WORKSPACE_ROOTS` in `.env` (for example, `ALLOWED_WORKSPACE_ROOTS=.,C:\Users\Pratham\agenthub-sandbox`).
-3. **Permissions (Approvals):** AgentHub configures OpenCode per-process with `OPENCODE_PERMISSION={"edit":"ask","bash":"ask"}`, leaving your global `~/.config/opencode/` untouched. Every `edit` or `bash` call prompts an interactive **Approve** (`once`) / **Decline** (`reject`) card in the Chat tab (with a 120-second default timeout that auto-declines).
+3. **Permissions (Approvals):** 3PIN configures OpenCode per-process with `OPENCODE_PERMISSION={"edit":"ask","bash":"ask"}`, leaving your global `~/.config/opencode/` untouched. Every `edit` or `bash` call prompts an interactive **Approve** (`once`) / **Decline** (`reject`) card in the Chat tab (with a 120-second default timeout that auto-declines).
 
 ---
 
 ## Adding a New Adapter
 
 ### Option A: Add an ACP-Compatible CLI via the Registry (Recommended)
-AgentHub uses one generic [AcpAdapter](backend/app/agents/acp_adapter.py) built on the official `agent-client-protocol` Python SDK. Individual ACP agents require **zero** agent-specific branches in the adapter.
+3PIN uses one generic [AcpAdapter](backend/app/agents/acp_adapter.py) built on the official `agent-client-protocol` Python SDK. Individual ACP agents require **zero** agent-specific branches in the adapter.
 
 1. Confirm the CLI's exact ACP command and flags by running `<cli> --help` locally.
 2. Add an `AcpAgentConfig` entry in `create_default_registry()` inside [registry.py](backend/app/agents/registry.py):

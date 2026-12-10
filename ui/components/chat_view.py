@@ -2,7 +2,7 @@ from typing import Any, Literal
 
 import streamlit as st
 
-from ui.api_client import AgentHubClient, ApiClientError
+from ui.api_client import ThreePinClient, ApiClientError
 
 _STATUS_COLORS: dict[str, tuple[str, str]] = {
     "idle": ("#1f3a2e", "#7ee787"),
@@ -157,7 +157,7 @@ def _find_pending_approval(
 
 
 def _render_approval_card(
-    client: AgentHubClient,
+    client: ThreePinClient,
     thread_id: str,
     perm: dict[str, Any],
 ) -> None:
@@ -229,7 +229,7 @@ def _render_approval_card(
 
 @st.fragment(run_every=1)
 def _live_output_poller(
-    client: AgentHubClient,
+    client: ThreePinClient,
     thread_id: str,
     active_run_id: str | None,
     fallback_pending: dict[str, Any] | None = None,
@@ -260,7 +260,7 @@ def _live_output_poller(
 
 
 def render_chat_tab(
-    client: AgentHubClient,
+    client: ThreePinClient,
     thread: dict[str, Any],
     capabilities: dict[str, Any],
 ) -> None:

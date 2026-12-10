@@ -760,7 +760,7 @@ class AcpAdapter(AgentAdapter):
                     conn.initialize(
                         protocol_version=PROTOCOL_VERSION,
                         client_capabilities=ClientCapabilities(),
-                        client_info=Implementation(name="agenthub", title="AgentHub", version="0.1.0"),
+                        client_info=Implementation(name="3pin", title="3PIN", version="0.1.0"),
                     ),
                     timeout=self._config.init_timeout_seconds,
                 )

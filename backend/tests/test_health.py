@@ -9,7 +9,7 @@ from backend.app.main import create_app
 def test_settings_defaults() -> None:
     """Verify default settings bind safely to localhost."""
     settings = Settings(_env_file=None)
-    assert settings.app_name == "AgentHub"
+    assert settings.app_name == "3PIN"
     assert settings.host == "127.0.0.1"
     assert settings.port == 8000
     assert settings.allowed_workspace_roots == ["."]

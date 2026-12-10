@@ -13,7 +13,7 @@ class ApiClientError(Exception):
         self.status_code = status_code
 
 
-class AgentHubClient:
+class ThreePinClient:
     """Synchronous REST client used by the Streamlit UI to talk to FastAPI."""
 
     def __init__(
@@ -24,9 +24,9 @@ class AgentHubClient:
         timeout: float = 10.0,
         client: httpx.Client | None = None,
     ) -> None:
-        resolved_url = base_url or os.environ.get("AGENTHUB_API_URL", "http://127.0.0.1:8000")
+        resolved_url = base_url or os.environ.get("THREE_PIN_API_URL", "http://127.0.0.1:8000")
         self.base_url = resolved_url.rstrip("/")
-        raw_token = api_token if api_token is not None else os.environ.get("AGENTHUB_API_TOKEN", "")
+        raw_token = api_token if api_token is not None else os.environ.get("THREE_PIN_API_TOKEN", "")
         self.api_token: str | None = raw_token.strip() or None
         self._owns_client = client is None
         self._client = client or httpx.Client(
@@ -59,10 +59,10 @@ class AgentHubClient:
         if code == 401:
             return (
                 "Authentication failed: missing or invalid API token. "
-                "Set AGENTHUB_API_TOKEN or enter the token."
+                "Set THREE_PIN_API_TOKEN or enter the token."
             )
         if code == 403:
-            return detail or "Access forbidden by the AgentHub backend."
+            return detail or "Access forbidden by the 3PIN backend."
         if code == 404:
             return detail or "Requested resource was not found."
         if code == 409:
@@ -91,11 +91,11 @@ class AgentHubClient:
             )
         except httpx.ConnectError as exc:
             raise ApiClientError(
-                f"Cannot reach AgentHub backend at {self.base_url}. Is FastAPI running?"
+                f"Cannot reach 3PIN backend at {self.base_url}. Is FastAPI running?"
             ) from exc
         except httpx.TimeoutException as exc:
             raise ApiClientError(
-                f"Request to AgentHub backend timed out ({method} {path})."
+                f"Request to 3PIN backend timed out ({method} {path})."
             ) from exc
         except httpx.HTTPError as exc:
             raise ApiClientError(f"Network error contacting backend: {exc}") from exc

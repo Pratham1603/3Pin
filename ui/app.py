@@ -8,22 +8,22 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
-from ui.api_client import AgentHubClient, ApiClientError  # noqa: E402
+from ui.api_client import ApiClientError, ThreePinClient  # noqa: E402
 from ui.components.changes_view import render_changes_tab  # noqa: E402
 from ui.components.chat_view import render_chat_tab, render_status_pill  # noqa: E402
 from ui.components.sidebar import render_sidebar, reset_stream_state  # noqa: E402
 
 
-def get_api_client() -> AgentHubClient:
-    """Return a cached or test-injected AgentHubClient stored in session_state."""
+def get_api_client() -> ThreePinClient:
+    """Return a cached or test-injected ThreePinClient stored in session_state."""
     if "api_client" not in st.session_state:
-        st.session_state.api_client = AgentHubClient()
+        st.session_state.api_client = ThreePinClient()
     return st.session_state.api_client
 
 
 def main() -> None:
-    """Render the AgentHub Streamlit application."""
-    st.set_page_config(page_title="AgentHub", layout="wide")
+    """Render the 3PIN Streamlit application."""
+    st.set_page_config(page_title="3PIN", layout="wide")
 
     st.session_state.setdefault("selected_thread_id", None)
     st.session_state.setdefault("event_cursor", None)
@@ -73,7 +73,7 @@ def main() -> None:
                 st.rerun()
 
     if active_thread is None:
-        st.title("AgentHub")
+        st.title("3PIN")
         st.info("Create a thread in the sidebar (+ New thread) to start chatting with an agent.")
         return
 

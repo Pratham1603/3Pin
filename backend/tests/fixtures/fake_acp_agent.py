@@ -231,7 +231,7 @@ class FakeAcpAgent(Agent):
                 title="Read README.md",
                 name="read_file",
                 status="completed",
-                content=[ContentToolCallContent(content=TextContentBlock(text="# AgentHub"))],
+                content=[ContentToolCallContent(content=TextContentBlock(text="# 3PIN"))],
             ),
         )
         await self._conn.session_update(

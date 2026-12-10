@@ -105,7 +105,7 @@ async def test_acp_adapter_streams_events_over_stdio_subprocess() -> None:
     assert tool_start.tool_input == {"path": "README.md"}
 
     tool_end = next(e for e in events if e.type == AgentEventType.TOOL_END)
-    assert tool_end.tool_output == "# AgentHub"
+    assert tool_end.tool_output == "# 3PIN"
 
     full_text = "".join(e.text or "" for e in events if e.type == AgentEventType.TEXT)
     assert "Hello from ACP." in full_text

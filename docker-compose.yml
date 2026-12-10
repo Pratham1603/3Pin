@@ -1,7 +1,7 @@
 services:
   mongo:
     image: mongo:7
-    container_name: agenthub-mongo
+    container_name: 3pin-mongo
     restart: unless-stopped
     ports:
       - "127.0.0.1:27017:27017"
@@ -15,7 +15,7 @@ services:
 
   redis:
     image: redis:7-alpine
-    container_name: agenthub-redis
+    container_name: 3pin-redis
     restart: unless-stopped
     ports:
       - "127.0.0.1:6379:6379"

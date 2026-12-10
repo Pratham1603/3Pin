@@ -1,5 +1,5 @@
 [project]
-name = "agenthub"
+name = "3pin"
 version = "0.1.0"
 description = "Local-first web UI and control plane for multiple coding-agent CLIs"
 readme = "README.md"

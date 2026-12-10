@@ -15,11 +15,11 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    app_name: str = "AgentHub"
+    app_name: str = "3PIN"
     host: str = "127.0.0.1"
     port: int = 8000
     mongo_uri: str = "mongodb://127.0.0.1:27017"
-    mongo_db: str = "agenthub"
+    mongo_db: str = "3pin"
     redis_url: str = "redis://127.0.0.1:6379/0"
     allowed_workspace_roots: Annotated[list[str], NoDecode] = ["."]
     api_token: SecretStr | None = None
