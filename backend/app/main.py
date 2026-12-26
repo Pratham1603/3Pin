@@ -1,6 +1,7 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 import logging
+from pathlib import Path
 from typing import Any
 
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -22,11 +23,28 @@ from backend.app.services import AgentRunner
 logger = logging.getLogger(__name__)
 
 
+def _warn_if_workspace_roots_include_project(settings: Settings) -> None:
+    """Warn when configured agent roots include the 3PIN source directory."""
+    project_root = Path(__file__).resolve().parents[2]
+    includes_project_root = False
+    for root in settings.allowed_workspace_roots:
+        if root.strip() == "." or Path(root).expanduser().resolve() == project_root:
+            includes_project_root = True
+            break
+    if includes_project_root:
+        logger.warning(
+            "ALLOWED_WORKSPACE_ROOTS includes the 3PIN project folder (%s); "
+            "agents can access project files. Use a dedicated sandbox for agent runs.",
+            project_root,
+        )
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Manage startup and shutdown of MongoDB, Redis, repositories, and AgentRunner."""
     settings: Settings = getattr(app.state, "settings", None) or get_settings()
     app.state.settings = settings
+    _warn_if_workspace_roots_include_project(settings)
 
     registry: AgentRegistry = getattr(app.state, "agent_registry", None) or create_default_registry()
     app.state.agent_registry = registry
