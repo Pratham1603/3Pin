@@ -16,3 +16,8 @@ Add a short entry at the end of each completed phase.
 
 - **Decision:** Keep OpenCode's current 3PIN process override for edit and bash. The audit showed a wildcard allow, broad read allow, and allow entries for question and plan entry; propose a process-only wildcard `ask` default while retaining edit/bash `ask`. Do not change the setting until the user approves.
 - **Why:** The explicit ask rules protect edits and shell commands, but the reported wildcard allow leaves other permission classes permissive. A wildcard ask default narrows that behavior while preserving an approval path.
+
+## Phase 2 — Follow-up messages that remember context
+
+- **Decision:** Use ACP `session/resume` when the agent advertises it and the thread has a saved session ID. Fall back to a new session when resume is unavailable or fails. Keep transcript messages in MongoDB and clear only the stored agent session for “New conversation.”
+- **Why:** ACP `session/load` replays prior updates, while `session/resume` reconnects without replay. The existing transcript already comes from MongoDB, so replay would duplicate visible history.

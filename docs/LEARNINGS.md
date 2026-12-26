@@ -19,3 +19,9 @@ Add a short entry at the end of each completed phase.
 - **What changed:** Startup now stops persisted runs left active by a restart; API docs use the configured bearer token; broad workspace roots warn at startup; the sandbox example and active-run UI hint are documented.
 - **Bugs found:** The repository's `list` method shadowed the built-in annotation name for the recovery method; postponed annotations fixed the import-time error.
 - **What a learner should understand:** Persisted run state can outlive its process, so startup must reconcile it with the new process's empty in-memory run table.
+
+## Phase 2 — Follow-up messages that remember context
+
+- **What changed:** Threads store ACP session IDs, OpenCode reconnects with `session/resume`, and users can clear a thread's saved session from the sidebar.
+- **Bugs found:** The fake ACP agent needed `ResumeSessionResponse` imported from `acp.schema`; the SDK does not export it from the package root.
+- **What a learner should understand:** `session/resume` restores agent context without replaying transcript updates, while 3PIN continues to display its MongoDB message history.
