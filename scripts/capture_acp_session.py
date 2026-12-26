@@ -146,12 +146,13 @@ async def capture_session(
     agent_id: str,
     workspace: Path,
     prompt: str,
+    resume_prompt: str | None = None,
     output_path: Path,
     timeout_seconds: float,
     ask_permissions: bool = False,
     decision: str = "cancelled",
 ) -> int:
-    """Spawn the configured ACP agent, run one prompt, and write wire messages to JSONL."""
+    """Capture a new prompt, and optionally resume that session for a second prompt."""
     registry = create_default_registry()
     config = registry.get_acp_config(agent_id)
     if config is None:
@@ -175,7 +176,11 @@ async def capture_session(
             }
         )
 
-    async def _run() -> str:
+    async def _run_connection(
+        prompt_text: str,
+        *,
+        resume_session_id: str | None = None,
+    ) -> str:
         async with spawn_agent_process(
             _CaptureClient(decision=decision),
             executable,
@@ -201,19 +206,43 @@ async def capture_session(
                 )
                 print(f"[initialize] protocol_version={init_resp.protocol_version}", flush=True)
 
-                sess_resp = await conn.new_session(cwd=str(workspace))
-                print(f"[new_session] session_id={sess_resp.session_id}", flush=True)
+                if resume_session_id is None:
+                    sess_resp = await conn.new_session(
+                        cwd=str(workspace),
+                        mcp_servers=[],
+                    )
+                    session_id = sess_resp.session_id
+                    print(f"[new_session] session_id={session_id}", flush=True)
+                else:
+                    agent_caps = init_resp.agent_capabilities
+                    session_caps = agent_caps.session_capabilities if agent_caps else None
+                    if session_caps is None or session_caps.resume is None:
+                        raise RuntimeError(
+                            "Agent did not advertise sessionCapabilities.resume"
+                        )
+                    session_id = resume_session_id
+                    await conn.resume_session(
+                        session_id=session_id,
+                        cwd=str(workspace),
+                        mcp_servers=[],
+                    )
+                    print(f"[resume_session] session_id={session_id}", flush=True)
 
                 prompt_resp = await conn.prompt(
-                    session_id=sess_resp.session_id,
-                    prompt=[TextContentBlock(text=prompt)],
+                    session_id=session_id,
+                    prompt=[TextContentBlock(text=prompt_text)],
                 )
                 print(f"[prompt] stop_reason={prompt_resp.stop_reason}", flush=True)
-                return str(prompt_resp.stop_reason)
+                return session_id
             finally:
                 stderr_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await stderr_task
+
+    async def _run() -> None:
+        session_id = await _run_connection(prompt)
+        if resume_prompt is not None:
+            await _run_connection(resume_prompt, resume_session_id=session_id)
 
     try:
         await asyncio.wait_for(_run(), timeout=timeout_seconds)
@@ -234,6 +263,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--agent", default="opencode", help="Registry ID of the ACP agent")
     parser.add_argument("--workspace", required=True, help="Workspace folder path for the session")
     parser.add_argument("--prompt", required=True, help="Prompt text to send")
+    parser.add_argument(
+        "--resume-prompt",
+        help="Optional second prompt sent after reconnecting with session/resume",
+    )
     parser.add_argument(
         "--name",
         required=True,
@@ -271,6 +304,7 @@ def main() -> None:
             agent_id=args.agent,
             workspace=Path(args.workspace).expanduser().resolve(),
             prompt=args.prompt,
+            resume_prompt=args.resume_prompt,
             output_path=output_path,
             timeout_seconds=args.timeout,
             ask_permissions=args.ask_permissions,
