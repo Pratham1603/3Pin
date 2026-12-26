@@ -13,3 +13,9 @@ Add a short entry at the end of each completed phase.
 - **What changed:** Added root contributor instructions and templates for phase learnings and decisions.
 - **Bugs found:** The sandbox cannot write pytest's default temp directory. With temp paths moved into the workspace, two ACP approval timing tests failed; 72 passed and 2 integration tests skipped.
 - **What a learner should understand:** Pytest setup errors can come from the environment, while later assertion failures still need to be reported separately.
+
+## Phase 1 — Stability and safety gaps
+
+- **What changed:** Startup now stops persisted runs left active by a restart; API docs use the configured bearer token; broad workspace roots warn at startup; the sandbox example and active-run UI hint are documented.
+- **Bugs found:** The repository's `list` method shadowed the built-in annotation name for the recovery method; postponed annotations fixed the import-time error.
+- **What a learner should understand:** Persisted run state can outlive its process, so startup must reconcile it with the new process's empty in-memory run table.
