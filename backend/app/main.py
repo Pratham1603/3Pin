@@ -1,5 +1,6 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
+import logging
 from typing import Any
 
 from fastapi import Depends, FastAPI
@@ -16,6 +17,8 @@ from backend.app.db.mongo import create_mongo_client
 from backend.app.db.redis_client import create_redis_client
 from backend.app.db.repositories import MessageRepository, ThreadRepository, ensure_indexes
 from backend.app.services import AgentRunner
+
+logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
@@ -54,6 +57,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             redis_client=app.state.redis_client,
             registry=registry,
             settings=settings,
+        )
+
+    recovered_thread_ids = await app.state.thread_repo.recover_interrupted_runs()
+    for thread_id in recovered_thread_ids:
+        logger.warning(
+            "Marked interrupted thread %s as stopped after backend restart", thread_id
         )
 
     try:

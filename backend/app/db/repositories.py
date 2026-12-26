@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 from typing import Any
 
 from pymongo import ASCENDING, DESCENDING, ReturnDocument
@@ -59,6 +61,30 @@ class ThreadRepository:
         cursor = self._collection.find().sort([("updated_at", DESCENDING), ("_id", ASCENDING)]).limit(limit)
         docs = await cursor.to_list(length=limit)
         return [Thread.model_validate(_from_mongo_doc(doc)) for doc in docs]
+
+    async def recover_interrupted_runs(self) -> list[str]:
+        """Mark persisted runs as stopped after a process restart."""
+        running_docs = await self._collection.find({"status": ThreadStatus.RUNNING.value}).to_list(
+            length=None
+        )
+        approval_docs = await self._collection.find({"awaiting_approval": True}).to_list(
+            length=None
+        )
+        thread_ids = {str(doc["_id"]) for doc in running_docs}
+        thread_ids.update(str(doc["_id"]) for doc in approval_docs)
+        recovered: list[str] = []
+        for thread_id in thread_ids:
+            thread = await self.update(
+                thread_id,
+                status=ThreadStatus.STOPPED,
+                active_run_id=None,
+                awaiting_approval=False,
+                pending_approval=None,
+                last_error="Backend restarted while this run was active.",
+            )
+            if thread is not None:
+                recovered.append(thread_id)
+        return recovered
 
     async def update(
         self,

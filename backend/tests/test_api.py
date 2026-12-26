@@ -15,7 +15,9 @@ from backend.app.agents import (
     FakeAdapter,
 )
 from backend.app.config import Settings
+from backend.app.db.repositories import ThreadRepository
 from backend.app.main import create_app
+from backend.app.models import PendingApproval, Thread, ThreadStatus
 
 
 class _InMemoryCursor:
@@ -162,6 +164,55 @@ def _build_test_app(tmp_path: Path):
         mongo_db=db,
         redis_client=redis,
     )
+
+
+async def test_startup_recovers_threads_left_active_after_restart(tmp_path: Path) -> None:
+    """A new backend process clears stale run and approval state on startup."""
+    db = _InMemoryDatabase()
+    thread_repo = ThreadRepository(db)  # type: ignore[arg-type]
+    running = await thread_repo.create(
+        Thread(
+            id="stale-running",
+            status=ThreadStatus.RUNNING,
+            active_run_id="old-run",
+            awaiting_approval=True,
+            pending_approval=PendingApproval(
+                request_id="old-request", title="Old approval"
+            ),
+        )
+    )
+    awaiting_only = await thread_repo.create(
+        Thread(
+            id="stale-approval",
+            status=ThreadStatus.IDLE,
+            active_run_id="old-run-2",
+            awaiting_approval=True,
+            pending_approval=PendingApproval(
+                request_id="old-request-2", title="Old approval"
+            ),
+        )
+    )
+    await thread_repo.create(Thread(id="idle-thread"))
+
+    app = create_app(
+        Settings(_env_file=None, allowed_workspace_roots=[str(tmp_path)]),
+        mongo_db=db,
+        redis_client=_InMemoryRedisStreams(),
+    )
+    async with app.router.lifespan_context(app):
+        recovered_running = await thread_repo.get(running.id)
+        recovered_approval = await thread_repo.get(awaiting_only.id)
+        assert recovered_running is not None
+        assert recovered_running.status == ThreadStatus.STOPPED
+        assert recovered_running.active_run_id is None
+        assert recovered_running.awaiting_approval is False
+        assert recovered_running.pending_approval is None
+        assert recovered_running.last_error == "Backend restarted while this run was active."
+        assert recovered_approval is not None
+        assert recovered_approval.status == ThreadStatus.STOPPED
+        assert recovered_approval.active_run_id is None
+        assert recovered_approval.awaiting_approval is False
+        assert recovered_approval.pending_approval is None
 
 
 async def test_list_agents_and_thread_crud_validation(tmp_path: Path) -> None:
