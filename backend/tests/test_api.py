@@ -166,6 +166,29 @@ def _build_test_app(tmp_path: Path):
     )
 
 
+async def test_new_conversation_clears_agent_session_id(tmp_path: Path) -> None:
+    """The new-conversation endpoint clears saved agent context for idle threads."""
+    app = _build_test_app(tmp_path)
+    thread_repo = ThreadRepository(app.state.mongo_db)  # type: ignore[arg-type]
+    thread = await thread_repo.create(
+        Thread(
+            id="t-new-conversation",
+            workspace=str(tmp_path),
+            agent_session_id="old-agent-session",
+        )
+    )
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client,
+    ):
+        response = await client.post(f"/threads/{thread.id}/new-conversation")
+
+    assert response.status_code == 200
+    assert response.json()["agent_session_id"] is None
+
+
 async def test_startup_recovers_threads_left_active_after_restart(tmp_path: Path) -> None:
     """A new backend process clears stale run and approval state on startup."""
     db = _InMemoryDatabase()

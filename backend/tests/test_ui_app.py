@@ -38,6 +38,7 @@ class _FakeApiClient:
                 "workspace": ".",
                 "status": "idle",
                 "active_run_id": None,
+                "agent_session_id": None,
                 "last_error": None,
                 "messages": [
                     {"role": "user", "content": "Hello agent"},
@@ -47,6 +48,7 @@ class _FakeApiClient:
         }
         self.sent_messages: list[tuple[str, str]] = []
         self.approval_decisions: list[tuple[str, str, str]] = []
+        self.new_conversation_calls: list[str] = []
         self.pending_event_mode = "default"
 
     def set_api_token(self, token: str | None) -> None:
@@ -173,6 +175,11 @@ class _FakeApiClient:
         self.threads[thread_id]["active_run_id"] = None
         return self.threads[thread_id]
 
+    def new_conversation(self, thread_id: str) -> dict[str, Any]:
+        self.new_conversation_calls.append(thread_id)
+        self.threads[thread_id]["agent_session_id"] = None
+        return self.threads[thread_id]
+
     def get_diff(self, thread_id: str) -> dict[str, Any]:
         if not self.is_git_repo:
             return {
@@ -214,6 +221,21 @@ def test_streamlit_app_shows_friendly_message_when_not_a_git_repo() -> None:
 
     assert not at.exception
     assert any("not a git repository" in info.value for info in at.info)
+
+
+def test_streamlit_app_new_conversation_clears_agent_context() -> None:
+    """The sidebar button clears saved agent context while keeping the thread."""
+    fake_client = _FakeApiClient()
+    fake_client.threads["t1"]["agent_session_id"] = "old-agent-session"
+    at = AppTest.from_file(APP_PATH)
+    at.session_state["api_client"] = fake_client
+    at.run()
+
+    next(button for button in at.sidebar.button if button.label == "New conversation").click().run()
+
+    assert not at.exception
+    assert fake_client.new_conversation_calls == ["t1"]
+    assert fake_client.threads["t1"]["agent_session_id"] is None
 
 
 def test_streamlit_app_creates_thread_and_submits_message() -> None:

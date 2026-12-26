@@ -185,6 +185,10 @@ class ThreePinClient:
         """Stop an active run on the thread via POST /threads/{id}/stop."""
         return dict(self._request("POST", f"/threads/{thread_id}/stop"))
 
+    def new_conversation(self, thread_id: str) -> dict[str, Any]:
+        """Clear the stored agent session via POST /threads/{id}/new-conversation."""
+        return dict(self._request("POST", f"/threads/{thread_id}/new-conversation"))
+
     def get_diff(self, thread_id: str) -> dict[str, Any]:
         """Fetch read-only git diff and untracked files via GET /threads/{id}/diff."""
         return dict(self._request("GET", f"/threads/{thread_id}/diff"))

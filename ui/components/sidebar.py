@@ -126,6 +126,19 @@ def render_sidebar(
                 on_change=_on_workspace_change,
                 help="Local folder path inside ALLOWED_WORKSPACE_ROOTS",
             )
+            if not is_running and st.button(
+                "New conversation",
+                key=f"new_conversation_{tid}",
+                help="Clear this thread's agent context. Existing messages stay visible.",
+                use_container_width=True,
+            ):
+                try:
+                    client.new_conversation(tid)
+                    st.session_state.ui_error = None
+                    reset_stream_state()
+                    st.rerun()
+                except ApiClientError as exc:
+                    st.session_state.ui_error = exc.message
         else:
             st.session_state.default_agent = st.selectbox(
                 "Agent",

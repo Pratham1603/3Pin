@@ -219,6 +219,31 @@ async def stop_thread_run(thread_id: str, request: Request) -> Thread:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
 
+@router.post("/{thread_id}/new-conversation", response_model=Thread)
+async def start_new_conversation(thread_id: str, request: Request) -> Thread:
+    """Clear a thread's agent session so its next message starts fresh context."""
+    thread_repo: ThreadRepository = request.app.state.thread_repo
+    runner: AgentRunner = request.app.state.agent_runner
+    thread = await thread_repo.get(thread_id)
+    if thread is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Thread not found: {thread_id}",
+        )
+    if runner.is_running(thread_id) or thread.status == ThreadStatus.RUNNING:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Thread {thread_id} is currently running and cannot start a new conversation",
+        )
+    updated = await thread_repo.update(thread_id, agent_session_id=None)
+    if updated is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Thread not found: {thread_id}",
+        )
+    return updated
+
+
 @router.post("/{thread_id}/approvals", response_model=Thread)
 async def submit_thread_approval(
     thread_id: str, payload: ApprovalDecisionRequest, request: Request
