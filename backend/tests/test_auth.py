@@ -49,6 +49,9 @@ async def test_auth_disabled_by_default(tmp_path: Path) -> None:
     ):
         assert (await client.get("/agents")).status_code == 200
         assert (await client.get("/threads")).status_code == 200
+        assert (await client.get("/docs")).status_code == 200
+        assert (await client.get("/redoc")).status_code == 200
+        assert (await client.get("/openapi.json")).status_code == 200
 
 
 async def test_auth_enforces_bearer_token_when_configured(tmp_path: Path) -> None:
@@ -69,6 +72,9 @@ async def test_auth_enforces_bearer_token_when_configured(tmp_path: Path) -> Non
 
             assert (await client.get("/agents")).status_code == 401
             assert (await client.get("/threads")).status_code == 401
+            assert (await client.get("/docs")).status_code == 401
+            assert (await client.get("/redoc")).status_code == 401
+            assert (await client.get("/openapi.json")).status_code == 401
             assert (
                 await client.get("/agents", headers={"Authorization": "Basic abc"})
             ).status_code == 401
@@ -78,6 +84,9 @@ async def test_auth_enforces_bearer_token_when_configured(tmp_path: Path) -> Non
 
             headers = {"Authorization": "Bearer my-secret-token"}
             assert (await client.get("/agents", headers=headers)).status_code == 200
+            assert (await client.get("/docs", headers=headers)).status_code == 200
+            assert (await client.get("/redoc", headers=headers)).status_code == 200
+            assert (await client.get("/openapi.json", headers=headers)).status_code == 200
             created = await client.post(
                 "/threads",
                 json={"agent": "fake", "workspace": str(tmp_path)},

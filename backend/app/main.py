@@ -3,7 +3,8 @@ from contextlib import asynccontextmanager, suppress
 import logging
 from typing import Any
 
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
 
 from backend.app.agents import AgentRegistry, create_default_registry
 from backend.app.api.agents import router as agents_router
@@ -86,6 +87,20 @@ def create_app(
     resolved_settings = settings or get_settings()
     app = FastAPI(title=resolved_settings.app_name, lifespan=lifespan)
     app.state.settings = resolved_settings
+
+    @app.middleware("http")
+    async def protect_api_docs(request: Request, call_next: Any) -> Any:
+        if request.url.path in {"/docs", "/redoc", "/openapi.json"}:
+            try:
+                await require_api_token(request)
+            except HTTPException as exc:
+                return JSONResponse(
+                    status_code=exc.status_code,
+                    content={"detail": exc.detail},
+                    headers=exc.headers,
+                )
+        return await call_next(request)
+
     if registry is not None:
         app.state.agent_registry = registry
     if mongo_db is not None:
