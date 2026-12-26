@@ -5,28 +5,48 @@ import sys
 from typing import Any
 from uuid import uuid4
 
-from acp import PROTOCOL_VERSION, Agent, InitializeResponse, NewSessionResponse, PromptResponse, run_agent
+from acp import (
+    PROTOCOL_VERSION,
+    Agent,
+    InitializeResponse,
+    NewSessionResponse,
+    PromptResponse,
+    RequestError,
+    run_agent,
+)
 from acp.interfaces import Client
 from acp.schema import (
     AgentMessageChunk,
     AgentPlanUpdate,
     AgentThoughtChunk,
+    AgentCapabilities,
     ContentToolCallContent,
     PermissionOption,
     PlanEntry,
+    ResumeSessionResponse,
     TextContentBlock,
     ToolCallLocation,
     ToolCallProgress,
     ToolCallStart,
     ToolCallUpdate,
+    SessionCapabilities,
+    SessionResumeCapabilities,
 )
 
 
 class FakeAcpAgent(Agent):
     """Scripted ACP agent answering initialize, new_session, prompt, and cancel."""
 
-    def __init__(self, *, hang_init: bool = False) -> None:
+    def __init__(
+        self,
+        *,
+        hang_init: bool = False,
+        supports_resume: bool = False,
+        fail_resume: bool = False,
+    ) -> None:
         self._hang_init = hang_init
+        self._supports_resume = supports_resume
+        self._fail_resume = fail_resume
         self._conn: Client | None = None
         self._cancel_events: dict[str, asyncio.Event] = {}
 
@@ -36,12 +56,30 @@ class FakeAcpAgent(Agent):
     async def initialize(self, protocol_version: int, **kwargs: Any) -> InitializeResponse:
         if self._hang_init:
             await asyncio.sleep(30.0)
-        return InitializeResponse(protocol_version=PROTOCOL_VERSION)
+        capabilities = None
+        if self._supports_resume:
+            capabilities = AgentCapabilities(
+                session_capabilities=SessionCapabilities(
+                    resume=SessionResumeCapabilities()
+                )
+            )
+        return InitializeResponse(
+            protocol_version=PROTOCOL_VERSION,
+            agent_capabilities=capabilities,
+        )
 
     async def new_session(self, cwd: str, **kwargs: Any) -> NewSessionResponse:
         session_id = uuid4().hex
         self._cancel_events[session_id] = asyncio.Event()
         return NewSessionResponse(session_id=session_id)
+
+    async def resume_session(
+        self, session_id: str, cwd: str, **kwargs: Any
+    ) -> ResumeSessionResponse:
+        if self._fail_resume:
+            raise RequestError.method_not_found("session/resume")
+        self._cancel_events.setdefault(session_id, asyncio.Event())
+        return ResumeSessionResponse()
 
     async def cancel(self, session_id: str, **kwargs: Any) -> None:
         event = self._cancel_events.get(session_id)
@@ -247,4 +285,14 @@ class FakeAcpAgent(Agent):
 
 if __name__ == "__main__":
     hang_init = "--hang-init" in sys.argv[1:]
-    asyncio.run(run_agent(FakeAcpAgent(hang_init=hang_init)))
+    supports_resume = "--supports-resume" in sys.argv[1:]
+    fail_resume = "--fail-resume" in sys.argv[1:]
+    asyncio.run(
+        run_agent(
+            FakeAcpAgent(
+                hang_init=hang_init,
+                supports_resume=supports_resume,
+                fail_resume=fail_resume,
+            )
+        )
+    )

@@ -29,12 +29,18 @@ def make_fake_acp_config(
     hang_init: bool = False,
     init_timeout: float = 10.0,
     supports_approvals: bool = False,
+    supports_resume: bool = False,
+    fail_resume: bool = False,
     approval_timeout: float = 120.0,
 ) -> AcpAgentConfig:
     """Build an AcpAgentConfig pointing to the local fake ACP subprocess script."""
     args = [FAKE_ACP_SCRIPT]
     if hang_init:
         args.append("--hang-init")
+    if supports_resume:
+        args.append("--supports-resume")
+    if fail_resume:
+        args.append("--fail-resume")
     return AcpAgentConfig(
         id="fake-acp",
         display_name="Fake ACP Agent",
@@ -45,7 +51,7 @@ def make_fake_acp_config(
             supports_stop=True,
             supports_approvals=supports_approvals,
             supports_model_selection=False,
-            supports_resume=False,
+            supports_resume=supports_resume,
         ),
         init_timeout_seconds=init_timeout,
         stop_timeout_seconds=2.0,
@@ -111,6 +117,52 @@ async def test_acp_adapter_streams_events_over_stdio_subprocess() -> None:
     full_text = "".join(e.text or "" for e in events if e.type == AgentEventType.TEXT)
     assert "Hello from ACP." in full_text
     assert "Summarize README [plan]" in full_text
+
+
+async def test_acp_adapter_resumes_existing_session_when_supported() -> None:
+    """A stored session ID is resumed when both configured and advertised."""
+    adapter = AcpAdapter(make_fake_acp_config(supports_resume=True))
+    await adapter.start("Remember this", os.getcwd(), AgentSettings(timeout_seconds=10))
+    first_events = await asyncio.wait_for(_collect_all(adapter), timeout=8.0)
+    session_id = adapter.agent_session_id
+    assert session_id is not None, [event.text for event in first_events]
+
+    await adapter.start(
+        "What did I ask you to remember?",
+        os.getcwd(),
+        AgentSettings(timeout_seconds=10),
+        agent_session_id=session_id,
+    )
+    resumed_events = await asyncio.wait_for(_collect_all(adapter), timeout=8.0)
+
+    assert any(e.type == AgentEventType.DONE for e in first_events)
+    assert adapter.agent_session_id == session_id
+    assert any(
+        e.type == AgentEventType.STATUS and e.text == "Resumed prior agent context."
+        for e in resumed_events
+    )
+
+
+async def test_acp_adapter_falls_back_to_new_session_when_resume_fails() -> None:
+    """A failed session/resume starts a fresh session and emits a visible note."""
+    adapter = AcpAdapter(
+        make_fake_acp_config(supports_resume=True, fail_resume=True)
+    )
+    await adapter.start(
+        "Continue",
+        os.getcwd(),
+        AgentSettings(timeout_seconds=10),
+        agent_session_id="missing-session",
+    )
+    events = await asyncio.wait_for(_collect_all(adapter), timeout=8.0)
+
+    assert adapter.agent_session_id is not None
+    assert adapter.agent_session_id != "missing-session"
+    assert any(
+        e.type == AgentEventType.STATUS
+        and e.text == "Could not resume prior context; started a new session."
+        for e in events
+    )
 
 
 async def test_acp_adapter_stop_sends_cancel() -> None:
@@ -461,6 +513,40 @@ def test_replay_opencode_permission_fixture() -> None:
     assert [t.tool_name for t in tool_starts] == ["bash", "read", "edit"]
     tool_ends = [e for e in events if e.type == AgentEventType.TOOL_END]
     assert any("Edit applied successfully." in (t.tool_output or "") for t in tool_ends)
+
+
+def test_replay_opencode_resume_fixture() -> None:
+    """Replay confirms OpenCode resumes the captured session ID before prompt two."""
+    path = Path(__file__).resolve().parent / "fixtures" / "acp" / "opencode_resume.jsonl"
+    records = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    outgoing = [
+        record["message"]
+        for record in records
+        if record["direction"] == "outgoing"
+    ]
+    methods = [message.get("method") for message in outgoing]
+    assert methods.count("initialize") == 2
+    assert methods.count("session/new") == 1
+    assert methods.count("session/resume") == 1
+    assert methods.count("session/prompt") == 2
+
+    new_request = next(message for message in outgoing if message.get("method") == "session/new")
+    resume_request = next(
+        message for message in outgoing if message.get("method") == "session/resume"
+    )
+    session_id = new_request["result"]["sessionId"] if "result" in new_request else None
+    if session_id is None:
+        created = next(
+            record["message"]["result"]["sessionId"]
+            for record in records
+            if record["direction"] == "incoming"
+            and record["message"].get("id") == new_request["id"]
+        )
+        session_id = created
+    assert resume_request["params"]["sessionId"] == session_id
+
+    _, stop_reasons = _replay_fixture("opencode_resume.jsonl")
+    assert stop_reasons == ["end_turn", "end_turn"]
 
 
 def test_registry_registers_acp_agent_entries() -> None:
