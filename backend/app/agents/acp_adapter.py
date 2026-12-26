@@ -682,6 +682,7 @@ class AcpAdapter(AgentAdapter):
         workspace: str,
         settings: AgentSettings,
         *,
+        agent_session_id: str | None = None,
         thread_id: str = "default",
         run_id: str = "default",
     ) -> None:
@@ -698,7 +699,14 @@ class AcpAdapter(AgentAdapter):
         self._pending_permissions.clear()
         self._resolved_permission_ids.clear()
         self._task = asyncio.create_task(
-            self._run_session(prompt=prompt, workspace=workspace, settings=settings, thread_id=thread_id, run_id=run_id)
+            self._run_session(
+                prompt=prompt,
+                workspace=workspace,
+                settings=settings,
+                agent_session_id=agent_session_id,
+                thread_id=thread_id,
+                run_id=run_id,
+            )
         )
 
     async def _drain_stderr(self, proc: asyncio.subprocess.Process, chunks: list[str]) -> None:
@@ -725,6 +733,7 @@ class AcpAdapter(AgentAdapter):
         prompt: str,
         workspace: str,
         settings: AgentSettings,
+        agent_session_id: str | None,
         thread_id: str,
         run_id: str,
     ) -> None:
@@ -761,7 +770,7 @@ class AcpAdapter(AgentAdapter):
                 self._process = proc
                 stderr_task = asyncio.create_task(self._drain_stderr(proc, stderr_chunks))
 
-                await asyncio.wait_for(
+                init_response = await asyncio.wait_for(
                     conn.initialize(
                         protocol_version=PROTOCOL_VERSION,
                         client_capabilities=ClientCapabilities(),
@@ -779,11 +788,46 @@ class AcpAdapter(AgentAdapter):
                     )
                 )
 
-                session = await asyncio.wait_for(
-                    conn.new_session(cwd=workspace),
-                    timeout=self._config.init_timeout_seconds,
-                )
-                self._session_id = session.session_id
+                resumed_context = False
+                if agent_session_id is not None and self.capabilities.supports_resume:
+                    agent_caps = init_response.agent_capabilities
+                    session_caps = agent_caps.session_capabilities if agent_caps else None
+                    if session_caps is not None and session_caps.resume is not None:
+                        try:
+                            await asyncio.wait_for(
+                                conn.resume_session(
+                                    session_id=agent_session_id,
+                                    cwd=workspace,
+                                    mcp_servers=[],
+                                ),
+                                timeout=self._config.init_timeout_seconds,
+                            )
+                            self._session_id = agent_session_id
+                            resumed_context = True
+                        except Exception:
+                            resumed_context = False
+
+                if not resumed_context:
+                    session = await asyncio.wait_for(
+                        conn.new_session(cwd=workspace),
+                        timeout=self._config.init_timeout_seconds,
+                    )
+                    self._session_id = session.session_id
+
+                if agent_session_id is not None:
+                    context_status = (
+                        "Resumed prior agent context."
+                        if resumed_context
+                        else "Could not resume prior context; started a new session."
+                    )
+                    await self._queue.put(
+                        AgentEvent(
+                            thread_id=thread_id,
+                            run_id=run_id,
+                            type=AgentEventType.STATUS,
+                            text=context_status,
+                        )
+                    )
 
                 if self._stop_requested:
                     await self._send_cancel()
@@ -799,7 +843,7 @@ class AcpAdapter(AgentAdapter):
 
                 response = await asyncio.wait_for(
                     conn.prompt(
-                        session_id=session.session_id,
+                        session_id=self._session_id,
                         prompt=[TextContentBlock(text=prompt)],
                     ),
                     timeout=float(settings.timeout_seconds),

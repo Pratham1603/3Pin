@@ -195,6 +195,7 @@ class _CrashingAdapter(AgentAdapter):
         workspace: str,
         settings: AgentSettings,
         *,
+        agent_session_id: str | None = None,
         thread_id: str = "default",
         run_id: str = "default",
     ) -> None:
@@ -417,6 +418,7 @@ class _BurstThoughtAndTextAdapter(AgentAdapter):
         workspace: str,
         settings: AgentSettings,
         *,
+        agent_session_id: str | None = None,
         thread_id: str = "default",
         run_id: str = "default",
     ) -> None:

@@ -14,6 +14,7 @@ from backend.app.agents import (
     AgentRegistry,
     PermissionAlreadyResolvedError,
     build_agent_env,
+    create_default_registry,
     parse_acp_notification,
     parse_acp_permission_request,
     resolve_command,
@@ -476,3 +477,10 @@ def test_registry_registers_acp_agent_entries() -> None:
 
     adapter = registry.create("fake-acp")
     assert isinstance(adapter, AcpAdapter)
+
+
+def test_default_opencode_registry_enables_captured_session_resume() -> None:
+    """OpenCode's resume capability is enabled only after a real capture proves it."""
+    config = create_default_registry().get_acp_config("opencode")
+    assert config is not None
+    assert config.capabilities.supports_resume is True

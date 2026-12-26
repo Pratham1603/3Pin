@@ -276,6 +276,7 @@ class AgentRunner:
                 prompt,
                 workspace_path,
                 thread.settings,
+                agent_session_id=thread.agent_session_id,
                 thread_id=thread.id,
                 run_id=active.run_id,
             )

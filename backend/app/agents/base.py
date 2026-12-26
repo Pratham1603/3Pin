@@ -36,6 +36,7 @@ class AgentAdapter(ABC):
         workspace: str,
         settings: AgentSettings,
         *,
+        agent_session_id: str | None = None,
         thread_id: str = "default",
         run_id: str = "default",
     ) -> None:
