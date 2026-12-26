@@ -12,6 +12,7 @@ A local-first web UI and FastAPI control plane for driving multiple coding-agent
 > - OpenCode is launched with per-process `OPENCODE_PERMISSION={"edit":"ask","bash":"ask"}` (without modifying your global OpenCode config), so file edits and shell commands require an explicit **Approve** (`once`) or **Decline** (`reject`) click in the UI (never "always allow", and unanswered requests time out and decline after 120 seconds).
 > - Even with approvals enabled, always use **throwaway or version-controlled repos**, keep `ALLOWED_WORKSPACE_ROOTS` in `.env` as short and specific as possible (for example, `C:\Users\Pratham\agenthub-sandbox`), and bind the backend to `127.0.0.1`.
 > - The backend logs a startup warning if an allowed root is `.` or the 3PIN project folder. This warning does not change workspace validation or prevent startup.
+> - While a run is active, the Chat tab shows a **Stop** button and a “Stuck? Stop and retry” hint.
 
 ---
 

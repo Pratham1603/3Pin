@@ -235,6 +235,7 @@ def test_streamlit_app_creates_thread_and_submits_message() -> None:
     assert fake_client.sent_messages == [("t2", "Build tests")]
     # Thread is now running, so Stop button is visible
     assert any(btn.label == "Stop" for btn in at.button)
+    assert any("Stuck? Stop and retry" in caption.value for caption in at.caption)
     # Collapsed Thinking expander and DECLINED tool result render cleanly
     assert any(exp.label == "Thinking..." and exp.proto.expanded is False for exp in at.expander)
     assert any("DECLINED" in md.value and "edit" in md.value for md in at.markdown)

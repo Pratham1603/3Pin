@@ -293,6 +293,7 @@ def render_chat_tab(
     supports_stop = bool(capabilities.get("supports_stop", True))
 
     if is_running and supports_stop:
+        st.caption("Stuck? Stop and retry.")
         input_col, stop_col = st.columns([6, 1])
         with input_col:
             st.chat_input(
