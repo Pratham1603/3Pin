@@ -51,6 +51,7 @@ class Thread(BaseModel):
     status: ThreadStatus = ThreadStatus.IDLE
     settings: AgentSettings = Field(default_factory=AgentSettings)
     active_run_id: str | None = None
+    agent_session_id: str | None = None
     awaiting_approval: bool = False
     pending_approval: PendingApproval | None = None
     last_error: str | None = None

@@ -175,6 +175,15 @@ class _HangFakeAdapter(FakeAdapter):
         super().__init__(step_delay=5.0)
 
 
+class _SessionIdFakeAdapter(FakeAdapter):
+    name = "session-id-fake"
+    display_name = "Session ID Fake"
+
+    @property
+    def agent_session_id(self) -> str:
+        return "fake-session-123"
+
+
 class _CrashingAdapter(AgentAdapter):
     name = "crash-fake"
     display_name = "Crashing Fake"
@@ -288,6 +297,27 @@ async def test_runner_streams_events_and_persists_assistant_message(tmp_path: Pa
         AgentEventType.DONE,
     ]
     assert await runner.list_events(thread.id, after=events[-1].id) == []
+
+
+async def test_runner_persists_adapter_session_id(tmp_path: Path) -> None:
+    """A returned adapter session ID is saved on its thread after the run."""
+    runner, thread_repo, _ = _make_runner(
+        tmp_path, extra_adapters=[_SessionIdFakeAdapter]
+    )
+    thread = await thread_repo.create(
+        Thread(
+            id="t-session-id",
+            agent="session-id-fake",
+            workspace=str(tmp_path),
+        )
+    )
+
+    await runner.start_run(thread.id, "Remember this session")
+    await runner.wait_for_run(thread.id, timeout=5.0)
+
+    updated = await thread_repo.get(thread.id)
+    assert updated is not None
+    assert updated.agent_session_id == "fake-session-123"
 
 
 async def test_runner_rejects_double_start(tmp_path: Path) -> None:

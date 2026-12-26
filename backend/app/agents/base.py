@@ -24,6 +24,11 @@ class AgentAdapter(ABC):
     display_name: str
     capabilities: AgentCapabilities
 
+    @property
+    def agent_session_id(self) -> str | None:
+        """Return the persisted remote session ID, when the adapter has one."""
+        return None
+
     @abstractmethod
     async def start(
         self,

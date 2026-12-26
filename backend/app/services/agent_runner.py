@@ -414,6 +414,12 @@ class AgentRunner:
                     )
                 )
 
+            if active.adapter.agent_session_id is not None:
+                await self._thread_repo.update(
+                    thread.id,
+                    agent_session_id=active.adapter.agent_session_id,
+                )
+
             if active.pending_request_id is not None:
                 self._answered_request_ids.setdefault(thread.id, set()).add(
                     active.pending_request_id

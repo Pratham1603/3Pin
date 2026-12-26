@@ -671,6 +671,11 @@ class AcpAdapter(AgentAdapter):
         self._pending_permissions: dict[str, _PendingPermission] = {}
         self._resolved_permission_ids: set[str] = set()
 
+    @property
+    def agent_session_id(self) -> str | None:
+        """Return the ACP session created by the most recent run."""
+        return self._session_id
+
     async def start(
         self,
         prompt: str,

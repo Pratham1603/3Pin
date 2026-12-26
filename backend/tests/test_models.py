@@ -20,6 +20,7 @@ def test_thread_defaults() -> None:
     assert thread.agent == "fake"
     assert thread.workspace == "."
     assert thread.status == ThreadStatus.IDLE
+    assert thread.agent_session_id is None
     assert thread.settings.timeout_seconds == 600
     assert thread.created_at.tzinfo is not None
     assert thread.updated_at.tzinfo is not None
