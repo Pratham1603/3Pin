@@ -110,6 +110,8 @@ FastAPI Backend (backend/app/main.py)  [optional Bearer auth via API_TOKEN]
 4. Follow-up messages in a thread resume the same OpenCode session when supported. Use **New conversation** in the sidebar to clear that session context while keeping the visible message history.
 5. The **Model** dropdown loads the model choices advertised by OpenCode for the thread workspace. Your choice is saved per thread and applied with ACP `session/set_config_option` before each prompt; choose **Agent default** to return to OpenCode's default.
 
+Use the sidebar to search the latest 100 threads, rename the selected thread, or delete it after confirming. Deleting a thread also removes its saved messages and live event stream; a running thread must be stopped first. Chat messages support Markdown, and live context usage is shown as a status caption when the agent reports it.
+
 ---
 
 ## Adding a New Adapter

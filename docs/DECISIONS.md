@@ -26,3 +26,8 @@ Add a short entry at the end of each completed phase.
 
 - **Decision:** Fetch model choices from a short ACP session for the validated thread workspace, save the choice in `AgentSettings.model`, and set it after session creation or resume.
 - **Why:** OpenCode returned the default model after an initial `configOptions` request, but `session/set_config_option` returned the requested model as current. The setting therefore uses the behavior verified in the real capture.
+
+## Phase 4 — Everyday thread features
+
+- **Decision:** Keep thread search local to the latest bounded API result (default 100, maximum 500), and require a second explicit UI action before deleting a thread. Reject deletion while its run is active.
+- **Why:** Bounded results keep sidebar loading predictable; confirmation reduces accidental loss, while refusing active-run deletion avoids removing state that the runner is still using.

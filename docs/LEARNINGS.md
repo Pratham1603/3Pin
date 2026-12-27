@@ -31,3 +31,9 @@ Add a short entry at the end of each completed phase.
 - **What changed:** Threads save a selected model, the sidebar loads choices from the agent's session, and ACP runs apply the choice with `session/set_config_option`.
 - **Bugs found:** OpenCode ignored a model passed in `session/new` `configOptions`; the explicit config call changed and returned the selected value.
 - **What a learner should understand:** A model list in a session response proves which values are available, while a successful config response proves which value the agent actually applied.
+
+## Phase 4 — Everyday thread features
+
+- **What changed:** Added thread rename and confirmed deletion, bounded thread listing with sidebar search, and regression coverage for Markdown messages and live usage captions.
+- **Bugs found:** No additional defects; the existing renderer already supported Markdown and mapped usage events to status captions, so tests now protect that behavior.
+- **What a learner should understand:** A feature can already exist in the UI and still need a regression test; destructive thread deletion must clean up related messages and event stream data together.
