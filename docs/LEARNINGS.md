@@ -25,3 +25,9 @@ Add a short entry at the end of each completed phase.
 - **What changed:** Threads store ACP session IDs, OpenCode reconnects with `session/resume`, and users can clear a thread's saved session from the sidebar.
 - **Bugs found:** The fake ACP agent needed `ResumeSessionResponse` imported from `acp.schema`; the SDK does not export it from the package root.
 - **What a learner should understand:** `session/resume` restores agent context without replaying transcript updates, while 3PIN continues to display its MongoDB message history.
+
+## Phase 3 — Model picker
+
+- **What changed:** Threads save a selected model, the sidebar loads choices from the agent's session, and ACP runs apply the choice with `session/set_config_option`.
+- **Bugs found:** OpenCode ignored a model passed in `session/new` `configOptions`; the explicit config call changed and returned the selected value.
+- **What a learner should understand:** A model list in a session response proves which values are available, while a successful config response proves which value the agent actually applied.

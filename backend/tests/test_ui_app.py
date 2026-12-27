@@ -247,6 +247,7 @@ def test_streamlit_app_new_conversation_clears_agent_context() -> None:
 
     assert not at.exception
     assert fake_client.new_conversation_calls == ["t1"]
+    assert fake_client.threads["t1"]["agent_session_id"] is None
 
 
 def test_streamlit_app_model_picker_saves_thread_setting() -> None:
@@ -261,7 +262,6 @@ def test_streamlit_app_model_picker_saves_thread_setting() -> None:
     model_picker.set_value("fake/fast").run()
 
     assert fake_client.threads["t1"]["settings"]["model"] == "fake/fast"
-    assert fake_client.threads["t1"]["agent_session_id"] is None
 
 
 def test_streamlit_app_creates_thread_and_submits_message() -> None:
