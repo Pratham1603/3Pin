@@ -385,6 +385,9 @@ def test_streamlit_app_confirms_before_deleting_thread() -> None:
 
     next(button for button in actions.button if button.label == "Delete thread").click().run()
     assert not fake_client.deleted_thread_ids
+    assert any(
+        "uncommitted changes block deletion" in warning.value for warning in at.warning
+    )
     actions = next(exp for exp in at.sidebar.expander if exp.label == "Thread actions")
     assert any(button.label == "Confirm delete" for button in actions.button)
 
@@ -405,6 +408,31 @@ def test_streamlit_app_search_filters_thread_list() -> None:
     assert not at.exception
     assert any(caption.value == "No matching threads." for caption in at.sidebar.caption)
     assert at.session_state["selected_thread_id"] == "t1"
+
+
+def test_streamlit_app_shows_worktree_binding_and_locks_source_path() -> None:
+    """Managed threads identify their worktree and keep the source selector pinned."""
+    fake_client = _FakeApiClient()
+    fake_client.threads["t1"].update(
+        {
+            "workspace": r"C:\Users\Pratham\3pin-worktrees\repo\t1",
+            "source_workspace": r"C:\Users\Pratham\sample-project",
+            "workspace_mode": "worktree",
+            "worktree_path": r"C:\Users\Pratham\3pin-worktrees\repo\t1",
+            "worktree_branch": "3pin/thread/t1",
+        }
+    )
+    at = AppTest.from_file(APP_PATH)
+    at.session_state["api_client"] = fake_client
+
+    at.run()
+
+    assert not at.exception
+    project_folder = next(
+        item for item in at.sidebar.text_input if item.label == "Project folder"
+    )
+    assert project_folder.proto.disabled is True
+    assert any("Isolated worktree" in item.value for item in at.sidebar.caption)
 
 
 def test_streamlit_app_renders_markdown_in_persisted_messages() -> None:

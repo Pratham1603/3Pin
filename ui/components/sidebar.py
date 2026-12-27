@@ -172,12 +172,22 @@ def render_sidebar(
             )
             st.text_input(
                 "Project folder",
-                value=active_thread.get("workspace", "."),
+                value=(
+                    active_thread.get("source_workspace")
+                    or active_thread.get("workspace", ".")
+                ),
                 key=ws_key,
-                disabled=is_running,
+                disabled=is_running or active_thread.get("workspace_mode") == "worktree",
                 on_change=_on_workspace_change,
                 help="Local folder path inside ALLOWED_WORKSPACE_ROOTS",
             )
+            if active_thread.get("workspace_mode") == "worktree":
+                branch = active_thread.get("worktree_branch") or "managed branch"
+                st.caption(
+                    f"Isolated worktree: `{active_thread.get('workspace', '.')}` · `{branch}`"
+                )
+            elif active_thread.get("workspace_notice"):
+                st.caption(active_thread["workspace_notice"])
             if supports_model_selection and model_options:
                 st.selectbox(
                     "Model",
@@ -238,7 +248,9 @@ def render_sidebar(
                         st.session_state[confirm_key] = True
                         st.rerun()
                 else:
-                    st.warning("Delete this thread and all its messages?")
+                    st.warning(
+                        "Delete this thread and its messages? A managed worktree is removed only when clean; uncommitted changes block deletion."
+                    )
                     confirm_col, cancel_col = st.columns(2)
                     with confirm_col:
                         if st.button(
