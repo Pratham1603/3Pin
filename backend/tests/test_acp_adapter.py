@@ -521,6 +521,28 @@ def test_replay_opencode_edit_reject_fixture_preserves_preview_fields() -> None:
     assert rejected
 
 
+def test_replay_opencode_edit_fixture_exposes_once_and_reject_only() -> None:
+    """Captured allow_always is filtered before options reach the approval card."""
+    path = (
+        Path(__file__).resolve().parent
+        / "fixtures"
+        / "acp"
+        / "opencode_edit_reject_direct.jsonl"
+    )
+    message = next(
+        record["message"]
+        for record in map(json.loads, path.read_text(encoding="utf-8").splitlines())
+        if record["message"].get("method") == "session/request_permission"
+    )
+    permission_event = parse_acp_permission_request(
+        message, thread_id="t-edit", run_id="r-edit", request_id="req-edit"
+    )
+
+    options = permission_event.metadata["permission"]["options"]
+    assert [option["option_id"] for option in options] == ["once", "reject"]
+    assert all(option["option_id"] != "always" for option in options)
+
+
 async def test_acp_adapter_unrejected_tool_failure_keeps_is_error_true() -> None:
     """Verify an unrejected failed tool call still produces TOOL_END with is_error=True."""
     adapter = AcpAdapter(make_fake_acp_config(supports_approvals=True))
