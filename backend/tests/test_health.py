@@ -15,6 +15,7 @@ def test_settings_defaults() -> None:
     assert settings.host == "127.0.0.1"
     assert settings.port == 8000
     assert settings.allowed_workspace_roots == ["."]
+    assert settings.worktree_root is None
 
 
 def test_settings_parses_comma_separated_roots() -> None:

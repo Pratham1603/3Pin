@@ -98,6 +98,7 @@ class ThreadRepository:
         title: str | None = None,
         agent: str | None = None,
         workspace: str | None = None,
+        source_workspace: str | None | _Unset = UNSET,
         status: ThreadStatus | None = None,
         settings: AgentSettings | None = None,
         active_run_id: str | None | _Unset = UNSET,
@@ -114,6 +115,8 @@ class ThreadRepository:
             updates["agent"] = agent
         if workspace is not None:
             updates["workspace"] = workspace
+        if not isinstance(source_workspace, _Unset):
+            updates["source_workspace"] = source_workspace
         if status is not None:
             updates["status"] = status.value
         if settings is not None:

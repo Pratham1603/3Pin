@@ -63,6 +63,7 @@ async def get_git_diff(
     workspace: str,
     allowed_roots: list[str],
     *,
+    base_commit: str | None = None,
     max_bytes: int = DEFAULT_MAX_DIFF_BYTES,
     max_untracked_file_bytes: int = DEFAULT_MAX_UNTRACKED_FILE_BYTES,
     timeout: float = DEFAULT_GIT_TIMEOUT_SECONDS,
@@ -95,7 +96,7 @@ async def get_git_diff(
 
     diff_args = ["diff", "--no-color", "--no-ext-diff", "--no-textconv"]
     if head_rc == 0:
-        diff_args.append("HEAD")
+        diff_args.append(base_commit or "HEAD")
 
     _, diff_out, _ = await _run_git(git_exe, workspace_path, *diff_args, timeout=timeout)
 

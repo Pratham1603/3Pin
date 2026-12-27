@@ -19,6 +19,9 @@ def test_thread_defaults() -> None:
     assert thread.title == "New thread"
     assert thread.agent == "fake"
     assert thread.workspace == "."
+    assert thread.workspace_mode == "shared"
+    assert thread.source_workspace is None
+    assert thread.worktree_path is None
     assert thread.status == ThreadStatus.IDLE
     assert thread.agent_session_id is None
     assert thread.settings.timeout_seconds == 600

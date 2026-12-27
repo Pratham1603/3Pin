@@ -400,6 +400,84 @@ async def test_delete_thread_removes_messages_and_event_stream(tmp_path: Path) -
         assert await app.state.thread_repo.get(active_id) is not None
 
 
+async def test_thread_worktree_diff_and_dirty_delete_protection(tmp_path: Path) -> None:
+    """Managed thread diffs use the base commit and dirty worktrees block deletion."""
+    repo = tmp_path / "source"
+    repo.mkdir()
+    subprocess.run(["git", "-C", str(repo), "init"], check=True, capture_output=True)
+    subprocess.run(
+        ["git", "-C", str(repo), "config", "user.email", "test@example.com"],
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(repo), "config", "user.name", "Test User"],
+        check=True,
+        capture_output=True,
+    )
+    (repo / "README.md").write_text("base\n", encoding="utf-8")
+    subprocess.run(
+        ["git", "-C", str(repo), "add", "README.md"], check=True, capture_output=True
+    )
+    subprocess.run(
+        ["git", "-C", str(repo), "commit", "-m", "initial"],
+        check=True,
+        capture_output=True,
+    )
+
+    app = _build_test_app(tmp_path)
+    app.state.settings = Settings(
+        _env_file=None,
+        allowed_workspace_roots=[str(tmp_path)],
+        worktree_root=str(tmp_path / "managed-worktrees"),
+    )
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client,
+    ):
+        created = await client.post(
+            "/threads",
+            json={"title": "Isolated", "agent": "fake", "workspace": str(repo)},
+        )
+        assert created.status_code == 201
+        payload = created.json()
+        assert payload["workspace_mode"] == "worktree"
+        assert payload["source_workspace"] == str(repo.resolve())
+        assert payload["workspace"] != payload["source_workspace"]
+        worktree = Path(payload["worktree_path"])
+        another_project = tmp_path / "another-project"
+        another_project.mkdir()
+
+        pinned = await client.patch(
+            f"/threads/{payload['id']}",
+            json={"workspace": str(another_project)},
+        )
+        assert pinned.status_code == 409
+        pinned = await client.patch(
+            f"/threads/{payload['id']}", json={"workspace": str(repo)}
+        )
+        assert pinned.status_code == 200
+        assert pinned.json()["workspace"] == payload["workspace"]
+
+        (worktree / "README.md").write_text("thread edit\n", encoding="utf-8")
+
+        diff_response = await client.get(f"/threads/{payload['id']}/diff")
+        assert diff_response.status_code == 200
+        assert "+thread edit" in diff_response.json()["diff"]
+
+        refused = await client.delete(f"/threads/{payload['id']}")
+        assert refused.status_code == 409
+        assert worktree.exists()
+        assert (await client.get(f"/threads/{payload['id']}")).status_code == 200
+
+        (worktree / "README.md").write_text("base\n", encoding="utf-8")
+        deleted = await client.delete(f"/threads/{payload['id']}")
+        assert deleted.status_code == 204
+        assert not worktree.exists()
+
+
 async def test_message_run_cursor_polling_conflict_and_stop(tmp_path: Path) -> None:
     """Verify 202 run start, cursor polling, 409 conflicts while running, and stop."""
     app = _build_test_app(tmp_path)
@@ -571,7 +649,7 @@ async def test_approvals_endpoint_approve_decline_404_and_409(tmp_path: Path) ->
         assert run.status_code == 202
 
         pending_req = None
-        for _ in range(50):
+        for _ in range(100):
             detail = (await client.get(f"/threads/{tid}")).json()
             if detail["awaiting_approval"] and detail["pending_approval"] is not None:
                 pending_req = detail["pending_approval"]

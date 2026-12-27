@@ -22,6 +22,7 @@ class Settings(BaseSettings):
     mongo_db: str = "3pin"
     redis_url: str = "redis://127.0.0.1:6379/0"
     allowed_workspace_roots: Annotated[list[str], NoDecode] = ["."]
+    worktree_root: str | None = None
     api_token: SecretStr | None = None
 
     @field_validator("api_token", mode="before")

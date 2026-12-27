@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 from enum import StrEnum
-from typing import Any
+from typing import Any, Literal
 from uuid import uuid4
 
 from pydantic import BaseModel, Field
@@ -48,6 +48,13 @@ class Thread(BaseModel):
     title: str = Field(default="New thread", min_length=1, max_length=200)
     agent: str = Field(default="fake", min_length=1)
     workspace: str = Field(default=".", min_length=1)
+    source_workspace: str | None = None
+    workspace_mode: Literal["shared", "worktree"] = "shared"
+    workspace_notice: str | None = None
+    worktree_path: str | None = None
+    worktree_repo: str | None = None
+    worktree_branch: str | None = None
+    worktree_base_commit: str | None = None
     status: ThreadStatus = ThreadStatus.IDLE
     settings: AgentSettings = Field(default_factory=AgentSettings)
     active_run_id: str | None = None

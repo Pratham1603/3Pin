@@ -1,3 +1,6 @@
+from pathlib import Path
+from uuid import uuid4
+
 from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 
 from backend.app.agents import AgentRegistry, UnknownAgentError
@@ -18,9 +21,14 @@ from backend.app.services import (
     AgentRunner,
     ApprovalAlreadyAnsweredError,
     ApprovalNotFoundError,
+    DirtySourceRepositoryError,
+    DirtyWorktreeError,
     ThreadAlreadyRunningError,
     ThreadNotFoundError,
     WorkspaceValidationError,
+    WorktreeOperationError,
+    prepare_thread_workspace,
+    remove_thread_worktree,
     validate_workspace,
 )
 
@@ -61,13 +69,52 @@ async def create_thread(payload: CreateThreadRequest, request: Request) -> Threa
         settings=settings,
     )
 
+    thread_id = uuid4().hex
+    try:
+        binding = await prepare_thread_workspace(
+            payload.workspace,
+            thread_id,
+            settings.allowed_workspace_roots,
+            settings.worktree_root,
+        )
+    except WorkspaceValidationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+        ) from exc
+    except DirtySourceRepositoryError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail=str(exc)
+        ) from exc
+    except WorktreeOperationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail=str(exc)
+        ) from exc
+
     thread = Thread(
+        id=thread_id,
         title=payload.title,
         agent=payload.agent,
-        workspace=payload.workspace,
+        workspace=str(binding.workspace),
+        source_workspace=str(binding.source_workspace),
+        workspace_mode=binding.mode,
+        workspace_notice=binding.notice,
+        worktree_path=str(binding.worktree_path) if binding.worktree_path else None,
+        worktree_repo=str(binding.worktree_repo) if binding.worktree_repo else None,
+        worktree_branch=binding.branch,
+        worktree_base_commit=binding.base_commit,
         settings=payload.settings,
     )
-    return await thread_repo.create(thread)
+    try:
+        return await thread_repo.create(thread)
+    except Exception:
+        if binding.worktree_path and binding.worktree_repo:
+            try:
+                await remove_thread_worktree(
+                    str(binding.worktree_path), str(binding.worktree_repo)
+                )
+            except WorktreeOperationError:
+                pass
+        raise
 
 
 @router.get("", response_model=list[Thread])
@@ -169,13 +216,29 @@ async def update_thread(
         settings=settings,
     )
 
-    updated = await thread_repo.update(
-        thread_id,
-        title=payload.title,
-        agent=payload.agent,
-        workspace=payload.workspace,
-        settings=payload.settings,
-    )
+    if (
+        thread.workspace_mode == "worktree"
+        and payload.workspace is not None
+        and validate_workspace(payload.workspace, settings.allowed_workspace_roots)
+        != Path(thread.source_workspace or thread.workspace).expanduser().resolve()
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This thread is pinned to its managed worktree. Create a new thread to change project folders.",
+        )
+
+    update_values = {
+        "title": payload.title,
+        "agent": payload.agent,
+        "settings": payload.settings,
+    }
+    if thread.workspace_mode != "worktree":
+        update_values["workspace"] = payload.workspace
+        if payload.workspace is not None:
+            update_values["source_workspace"] = str(
+                validate_workspace(payload.workspace, settings.allowed_workspace_roots)
+            )
+    updated = await thread_repo.update(thread_id, **update_values)
     if updated is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -201,6 +264,18 @@ async def delete_thread(thread_id: str, request: Request) -> Response:
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Thread {thread_id} is currently running and cannot be deleted",
         )
+
+    if thread.worktree_path and thread.worktree_repo:
+        try:
+            await remove_thread_worktree(thread.worktree_path, thread.worktree_repo)
+        except DirtyWorktreeError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT, detail=str(exc)
+            ) from exc
+        except WorktreeOperationError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT, detail=str(exc)
+            ) from exc
 
     redis_client = request.app.state.redis_client
     await redis_client.delete(thread_stream_key(thread_id))

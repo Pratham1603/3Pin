@@ -26,7 +26,11 @@ async def get_thread_diff(thread_id: str, request: Request) -> GitDiffResponse:
         )
 
     try:
-        result = await get_git_diff(thread.workspace, settings.allowed_workspace_roots)
+        result = await get_git_diff(
+            thread.workspace,
+            settings.allowed_workspace_roots,
+            base_commit=thread.worktree_base_commit,
+        )
     except WorkspaceValidationError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
