@@ -37,3 +37,9 @@ Add a short entry at the end of each completed phase.
 - **What changed:** Added thread rename and confirmed deletion, bounded thread listing with sidebar search, and regression coverage for Markdown messages and live usage captions.
 - **Bugs found:** No additional defects; the existing renderer already supported Markdown and mapped usage events to status captions, so tests now protect that behavior.
 - **What a learner should understand:** A feature can already exist in the UI and still need a regression test; destructive thread deletion must clean up related messages and event stream data together.
+
+## Phase 5 — Better review
+
+- **What changed:** The Changes tab previews bounded untracked text files, and edit approval cards show the captured ACP diff when available.
+- **Bugs found:** A vague edit prompt triggered a permission request for a read-only directory listing first; a direct edit prompt captured the actual edit fields needed by the preview.
+- **What a learner should understand:** Inspect permission request fixtures before designing a preview; agent-provided diff and content fields are the evidence for what will change.

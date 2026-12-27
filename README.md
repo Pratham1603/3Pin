@@ -112,6 +112,8 @@ FastAPI Backend (backend/app/main.py)  [optional Bearer auth via API_TOKEN]
 
 Use the sidebar to search the latest 100 threads, rename the selected thread, or delete it after confirming. Deleting a thread also removes its saved messages and live event stream; a running thread must be stopped first. Chat messages support Markdown, and live context usage is shown as a status caption when the agent reports it.
 
+The **Changes** tab shows tracked diffs and previews untracked UTF-8 text files up to 100 KB each; binary, non-UTF-8, unsafe, and oversized files are listed without a content preview. Edit approval cards show the diff supplied by the agent when present, and explain when the request has no preview content. Approval choices remain **Approve once** or **Decline**.
+
 ---
 
 ## Adding a New Adapter

@@ -31,3 +31,8 @@ Add a short entry at the end of each completed phase.
 
 - **Decision:** Keep thread search local to the latest bounded API result (default 100, maximum 500), and require a second explicit UI action before deleting a thread. Reject deletion while its run is active.
 - **Why:** Bounded results keep sidebar loading predictable; confirmation reduces accidental loss, while refusing active-run deletion avoids removing state that the runner is still using.
+
+## Phase 5 — Better review
+
+- **Decision:** Read untracked previews only from resolved paths inside the validated workspace, cap each file at 100 KB, and preview only UTF-8 text. For edit approvals, display the captured `rawInput.diff` and fall back to captured diff content blocks; show a note when neither is present.
+- **Why:** The preview remains read-only and bounded, while approval details come only from fields verified in a real OpenCode request. The adapter continues exposing only once/reject decisions.
