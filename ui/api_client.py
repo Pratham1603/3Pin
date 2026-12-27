@@ -119,9 +119,9 @@ class ThreePinClient:
         """Fetch available agents and their capabilities from GET /agents."""
         return list(self._request("GET", "/agents"))
 
-    def list_threads(self) -> list[dict[str, Any]]:
-        """Fetch all threads ordered by most recently updated."""
-        return list(self._request("GET", "/threads"))
+    def list_threads(self, *, limit: int = 100) -> list[dict[str, Any]]:
+        """Fetch up to `limit` threads ordered by most recently updated."""
+        return list(self._request("GET", "/threads", params={"limit": limit}))
 
     def create_thread(
         self,

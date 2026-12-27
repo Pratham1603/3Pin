@@ -313,6 +313,14 @@ async def test_list_agents_and_thread_crud_validation(tmp_path: Path) -> None:
         listed = await client.get("/threads")
         assert listed.status_code == 200
         assert [t["id"] for t in listed.json()] == [thread_id]
+        await client.post(
+            "/threads",
+            json={"title": "Second thread", "agent": "fake", "workspace": str(tmp_path)},
+        )
+        limited = await client.get("/threads", params={"limit": 1})
+        assert limited.status_code == 200
+        assert len(limited.json()) == 1
+        assert (await client.get("/threads", params={"limit": 0})).status_code == 422
 
         detail = await client.get(f"/threads/{thread_id}")
         assert detail.status_code == 200

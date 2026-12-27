@@ -52,11 +52,23 @@ def render_sidebar(
                 st.session_state.ui_error = exc.message
 
         st.subheader("Threads")
+        thread_search = st.text_input(
+            "Search threads",
+            key="thread_search",
+            placeholder="Filter by thread name",
+        ).strip().casefold()
+        visible_threads = [
+            thread
+            for thread in threads
+            if thread_search in thread.get("title", "").casefold()
+        ]
         selected_id = st.session_state.get("selected_thread_id")
-        if not threads:
+        if not visible_threads and thread_search:
+            st.caption("No matching threads.")
+        elif not visible_threads:
             st.caption("No threads yet. Click + New thread to start.")
         else:
-            for thread in threads:
+            for thread in visible_threads:
                 tid = thread["id"]
                 is_selected = tid == selected_id
                 status_text = _STATUS_BADGE_MAP.get(thread.get("status", "idle"), "idle")

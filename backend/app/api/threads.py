@@ -1,4 +1,4 @@
-from fastapi import APIRouter, HTTPException, Request, Response, status
+from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 
 from backend.app.agents import AgentRegistry, UnknownAgentError
 from backend.app.api.schemas import (
@@ -71,10 +71,13 @@ async def create_thread(payload: CreateThreadRequest, request: Request) -> Threa
 
 
 @router.get("", response_model=list[Thread])
-async def list_threads(request: Request) -> list[Thread]:
+async def list_threads(
+    request: Request,
+    limit: int = Query(default=100, ge=1, le=500),
+) -> list[Thread]:
     """List threads ordered by most recently updated first."""
     thread_repo: ThreadRepository = request.app.state.thread_repo
-    return await thread_repo.list()
+    return await thread_repo.list(limit=limit)
 
 
 @router.get("/{thread_id}", response_model=ThreadDetailResponse)

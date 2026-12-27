@@ -64,7 +64,7 @@ def test_api_client_success_endpoints() -> None:
     client = _make_client(handler)
     assert client.list_agents()[0]["name"] == "fake"
     assert client.create_thread()["id"] == "t1"
-    assert len(client.list_threads()) == 1
+    assert len(client.list_threads(limit=20)) == 1
     assert client.get_thread("t1")["id"] == "t1"
     client.delete_thread("t1")
     assert client.get_model_options("t1")[1]["value"] == "fake/fast"
@@ -81,6 +81,7 @@ def test_api_client_success_endpoints() -> None:
     assert approved["awaiting_approval"] is False
 
     assert ("GET", "/threads/t1/events", "limit=200&after=9-0") in seen
+    assert ("GET", "/threads", "limit=20") in seen
 
 
 @pytest.mark.parametrize(

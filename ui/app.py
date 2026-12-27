@@ -35,7 +35,7 @@ def main() -> None:
 
     try:
         agents = client.list_agents()
-        threads = client.list_threads()
+        threads = client.list_threads(limit=100)
     except ApiClientError as exc:
         st.error(exc.message)
         if exc.status_code == 401:

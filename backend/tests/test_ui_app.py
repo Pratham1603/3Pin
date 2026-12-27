@@ -72,8 +72,8 @@ class _FakeApiClient:
             raise ApiClientError("Cannot reach 3PIN backend at http://127.0.0.1:8000.")
         return self.agents
 
-    def list_threads(self) -> list[dict[str, Any]]:
-        return list(self.threads.values())
+    def list_threads(self, *, limit: int = 100) -> list[dict[str, Any]]:
+        return list(self.threads.values())[:limit]
 
     def get_thread(self, thread_id: str) -> dict[str, Any]:
         return self.threads[thread_id]
@@ -226,7 +226,7 @@ def test_streamlit_app_loads_and_shows_sidebar_tabs_and_changes() -> None:
     assert any(btn.label == "Refresh" for btn in at.button)
     assert len(at.sidebar.button) >= 2  # "+ New thread" + "t1"
     assert len(at.sidebar.selectbox) == 2
-    assert len(at.sidebar.text_input) == 2
+    assert len(at.sidebar.text_input) == 3
     assert len(at.chat_input) == 1
 
 
@@ -291,6 +291,21 @@ def test_streamlit_app_confirms_before_deleting_thread() -> None:
 
     next(button for button in actions.button if button.label == "Confirm delete").click().run()
     assert fake_client.deleted_thread_ids == ["t1"]
+
+
+def test_streamlit_app_search_filters_thread_list() -> None:
+    """The sidebar search filters thread buttons without changing the open thread."""
+    at = AppTest.from_file(APP_PATH)
+    at.session_state["api_client"] = _FakeApiClient()
+    at.run()
+
+    next(item for item in at.sidebar.text_input if item.label == "Search threads").set_value(
+        "missing"
+    ).run()
+
+    assert not at.exception
+    assert any(caption.value == "No matching threads." for caption in at.sidebar.caption)
+    assert at.session_state["selected_thread_id"] == "t1"
 
 
 def test_streamlit_app_creates_thread_and_submits_message() -> None:
