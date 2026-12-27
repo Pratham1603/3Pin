@@ -36,3 +36,8 @@ Add a short entry at the end of each completed phase.
 
 - **Decision:** Read untracked previews only from resolved paths inside the validated workspace, cap each file at 100 KB, and preview only UTF-8 text. For edit approvals, display the captured `rawInput.diff` and fall back to captured diff content blocks; show a note when neither is present.
 - **Why:** The preview remains read-only and bounded, while approval details come only from fields verified in a real OpenCode request. The adapter continues exposing only once/reject decisions.
+
+## Phase 6 — Agent readiness
+
+- **Decision:** Check CLI presence and `--version` with a 15-second timeout; show sign-in as unknown for CLI agents with a terminal hint. Keep Works as not tested and omit a live test button.
+- **Why:** 3PIN can report installation without invoking auth flows or starting an agent run. A live test needs a deliberate sandbox run, so the page does not imply that installation proves task readiness.

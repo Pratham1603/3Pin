@@ -114,6 +114,8 @@ Use the sidebar to search the latest 100 threads, rename the selected thread, or
 
 The **Changes** tab shows tracked diffs and previews untracked UTF-8 text files up to 100 KB each; binary, non-UTF-8, unsafe, and oversized files are listed without a content preview. Edit approval cards show the diff supplied by the agent when present, and explain when the request has no preview content. Approval choices remain **Approve once** or **Decline**.
 
+The **Setup** tab checks each registered CLI with its `--version` command and a 15-second timeout. It shows sign-in guidance without running auth commands or storing credentials. **Works** remains **Not tested** until you run the agent in a sandbox thread.
+
 ---
 
 ## Adding a New Adapter

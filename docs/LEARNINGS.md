@@ -43,3 +43,9 @@ Add a short entry at the end of each completed phase.
 - **What changed:** The Changes tab previews bounded untracked text files, and edit approval cards show the captured ACP diff when available.
 - **Bugs found:** A vague edit prompt triggered a permission request for a read-only directory listing first; a direct edit prompt captured the actual edit fields needed by the preview.
 - **What a learner should understand:** Inspect permission request fixtures before designing a preview; agent-provided diff and content fields are the evidence for what will change.
+
+## Phase 6 — Agent readiness
+
+- **What changed:** Added `/agents/status` and a Setup tab for installed version, sign-in guidance, and work-test state.
+- **Bugs found:** The Setup tab must remain available before any thread exists; the app now renders it in the empty state too.
+- **What a learner should understand:** An installed CLI and sign-in guidance do not prove an agent can complete a project task; this page labels the work check as not tested until a sandbox run is performed.
