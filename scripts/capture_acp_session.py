@@ -149,6 +149,7 @@ async def capture_session(
     prompt: str,
     resume_prompt: str | None = None,
     model: str | None = None,
+    set_model_option: bool = False,
     output_path: Path,
     timeout_seconds: float,
     ask_permissions: bool = False,
@@ -182,6 +183,7 @@ async def capture_session(
         prompt_text: str,
         *,
         resume_session_id: str | None = None,
+        selected_model: str | None = None,
     ) -> str:
         async with spawn_agent_process(
             _CaptureClient(decision=decision),
@@ -233,6 +235,35 @@ async def capture_session(
                         f"model_requested={model!r} model_current={current_model!r}",
                         flush=True,
                     )
+                    if set_model_option and selected_model is not None:
+                        try:
+                            option_response = await conn.set_config_option(
+                                config_id="model",
+                                session_id=session_id,
+                                value=selected_model,
+                            )
+                            updated_model_option = next(
+                                (
+                                    option
+                                    for option in (option_response.config_options or [])
+                                    if getattr(option, "id", None) == "model"
+                                ),
+                                None,
+                            )
+                            updated_model = getattr(
+                                updated_model_option, "current_value", None
+                            )
+                            print(
+                                f"[set_model_option] requested={selected_model!r} "
+                                f"model_current={updated_model!r}",
+                                flush=True,
+                            )
+                        except Exception as exc:
+                            print(
+                                "[set_model_option] failed: "
+                                f"{type(exc).__name__}: {exc}",
+                                flush=True,
+                            )
                 else:
                     agent_caps = init_resp.agent_capabilities
                     session_caps = agent_caps.session_capabilities if agent_caps else None
@@ -260,7 +291,7 @@ async def capture_session(
                     await stderr_task
 
     async def _run() -> None:
-        session_id = await _run_connection(prompt)
+        session_id = await _run_connection(prompt, selected_model=model)
         if resume_prompt is not None:
             await _run_connection(resume_prompt, resume_session_id=session_id)
 
@@ -290,6 +321,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--model",
         help="Optional model config value sent as an initial session option",
+    )
+    parser.add_argument(
+        "--set-model-option",
+        action="store_true",
+        help="Also call session/set_config_option after session/new",
     )
     parser.add_argument(
         "--name",
@@ -330,6 +366,7 @@ def main() -> None:
             prompt=args.prompt,
             resume_prompt=args.resume_prompt,
             model=args.model,
+            set_model_option=args.set_model_option,
             output_path=output_path,
             timeout_seconds=args.timeout,
             ask_permissions=args.ask_permissions,
