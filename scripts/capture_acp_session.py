@@ -27,6 +27,7 @@ from acp.schema import (  # noqa: E402
     ClientCapabilities,
     DeniedOutcome,
     Implementation,
+    InitialSessionConfigOption2,
     TextContentBlock,
 )
 
@@ -147,6 +148,7 @@ async def capture_session(
     workspace: Path,
     prompt: str,
     resume_prompt: str | None = None,
+    model: str | None = None,
     output_path: Path,
     timeout_seconds: float,
     ask_permissions: bool = False,
@@ -210,9 +212,27 @@ async def capture_session(
                     sess_resp = await conn.new_session(
                         cwd=str(workspace),
                         mcp_servers=[],
+                        config_options=(
+                            [InitialSessionConfigOption2(config_id="model", value=model)]
+                            if model is not None
+                            else None
+                        ),
                     )
                     session_id = sess_resp.session_id
-                    print(f"[new_session] session_id={session_id}", flush=True)
+                    model_option = next(
+                        (
+                            option
+                            for option in (sess_resp.config_options or [])
+                            if getattr(option, "id", None) == "model"
+                        ),
+                        None,
+                    )
+                    current_model = getattr(model_option, "current_value", None)
+                    print(
+                        f"[new_session] session_id={session_id} "
+                        f"model_requested={model!r} model_current={current_model!r}",
+                        flush=True,
+                    )
                 else:
                     agent_caps = init_resp.agent_capabilities
                     session_caps = agent_caps.session_capabilities if agent_caps else None
@@ -268,6 +288,10 @@ def parse_args() -> argparse.Namespace:
         help="Optional second prompt sent after reconnecting with session/resume",
     )
     parser.add_argument(
+        "--model",
+        help="Optional model config value sent as an initial session option",
+    )
+    parser.add_argument(
         "--name",
         required=True,
         help="Fixture base name (saved to backend/tests/fixtures/acp/<name>.jsonl)",
@@ -305,6 +329,7 @@ def main() -> None:
             workspace=Path(args.workspace).expanduser().resolve(),
             prompt=args.prompt,
             resume_prompt=args.resume_prompt,
+            model=args.model,
             output_path=output_path,
             timeout_seconds=args.timeout,
             ask_permissions=args.ask_permissions,
