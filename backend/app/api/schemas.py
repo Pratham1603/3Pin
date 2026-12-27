@@ -36,6 +36,19 @@ class ModelOption(BaseModel):
     name: str
 
 
+class AgentReadinessStatus(BaseModel):
+    """Installed, sign-in guidance, and works status for one registered agent."""
+
+    name: str
+    display_name: str
+    installed: bool
+    version: str | None = None
+    install_error: str | None = None
+    logged_in: bool | None = None
+    login_hint: str
+    works: Literal["not_tested"] = "not_tested"
+
+
 class CreateMessageRequest(BaseModel):
     """Request payload to post a user prompt and trigger an agent run."""
 

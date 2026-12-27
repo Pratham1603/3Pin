@@ -12,6 +12,7 @@ from ui.api_client import ApiClientError, ThreePinClient  # noqa: E402
 from ui.components.changes_view import render_changes_tab  # noqa: E402
 from ui.components.chat_view import render_chat_tab, render_status_pill  # noqa: E402
 from ui.components.sidebar import render_sidebar, reset_stream_state  # noqa: E402
+from ui.components.setup_view import render_setup_tab  # noqa: E402
 
 
 def get_api_client() -> ThreePinClient:
@@ -75,6 +76,8 @@ def main() -> None:
     if active_thread is None:
         st.title("3PIN")
         st.info("Create a thread in the sidebar (+ New thread) to start chatting with an agent.")
+        with st.tabs(["Setup"])[0]:
+            render_setup_tab(client)
         return
 
     title_col, status_col = st.columns([5, 1])
@@ -89,11 +92,13 @@ def main() -> None:
     capabilities_by_agent = {a["name"]: a.get("capabilities", {}) for a in agents}
     capabilities = capabilities_by_agent.get(active_thread.get("agent", ""), {})
 
-    chat_tab, changes_tab = st.tabs(["Chat", "Changes"])
+    chat_tab, changes_tab, setup_tab = st.tabs(["Chat", "Changes", "Setup"])
     with chat_tab:
         render_chat_tab(client, active_thread, capabilities)
     with changes_tab:
         render_changes_tab(client, active_thread)
+    with setup_tab:
+        render_setup_tab(client)
 
 
 if __name__ == "__main__":

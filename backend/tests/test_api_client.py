@@ -18,6 +18,11 @@ def test_api_client_success_endpoints() -> None:
         seen.append((request.method, request.url.path, request.url.query.decode()))
         if request.url.path == "/agents":
             return httpx.Response(200, json=[{"name": "fake", "display_name": "Fake Agent"}])
+        if request.url.path == "/agents/status":
+            return httpx.Response(
+                200,
+                json=[{"name": "fake", "installed": True, "works": "not_tested"}],
+            )
         if request.url.path == "/threads" and request.method == "POST":
             return httpx.Response(201, json={"id": "t1", "title": "New thread", "status": "idle"})
         if request.url.path == "/threads" and request.method == "GET":
@@ -63,6 +68,7 @@ def test_api_client_success_endpoints() -> None:
 
     client = _make_client(handler)
     assert client.list_agents()[0]["name"] == "fake"
+    assert client.agent_status()[0]["works"] == "not_tested"
     assert client.create_thread()["id"] == "t1"
     assert len(client.list_threads(limit=20)) == 1
     assert client.get_thread("t1")["id"] == "t1"
@@ -82,6 +88,7 @@ def test_api_client_success_endpoints() -> None:
 
     assert ("GET", "/threads/t1/events", "limit=200&after=9-0") in seen
     assert ("GET", "/threads", "limit=20") in seen
+    assert ("GET", "/agents/status", "") in seen
 
 
 @pytest.mark.parametrize(

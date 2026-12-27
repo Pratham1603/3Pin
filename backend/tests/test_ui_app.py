@@ -79,6 +79,7 @@ class _FakeApiClient:
         self.new_conversation_calls: list[str] = []
         self.deleted_thread_ids: list[str] = []
         self.pending_event_mode = "default"
+        self.agent_status_calls = 0
 
     def set_api_token(self, token: str | None) -> None:
         self.api_token = token.strip() if token and token.strip() else None
@@ -94,6 +95,20 @@ class _FakeApiClient:
                 )
             raise ApiClientError("Cannot reach 3PIN backend at http://127.0.0.1:8000.")
         return self.agents
+
+    def agent_status(self) -> list[dict[str, Any]]:
+        self.agent_status_calls += 1
+        return [
+            {
+                "name": "fake",
+                "display_name": "Fake Agent",
+                "installed": True,
+                "version": "Built in",
+                "logged_in": True,
+                "login_hint": "No sign-in is required for the built-in agent.",
+                "works": "not_tested",
+            }
+        ]
 
     def list_threads(self, *, limit: int = 100) -> list[dict[str, Any]]:
         return list(self.threads.values())[:limit]
@@ -289,6 +304,39 @@ def test_streamlit_app_shows_friendly_message_when_not_a_git_repo() -> None:
 
     assert not at.exception
     assert any("not a git repository" in info.value for info in at.info)
+
+
+def test_streamlit_app_shows_agent_readiness_checks() -> None:
+    """Setup tab shows Installed, Logged in, and Works for each registered agent."""
+    at = AppTest.from_file(APP_PATH)
+    fake_client = _FakeApiClient()
+    at.session_state["api_client"] = fake_client
+
+    at.run()
+
+    assert not at.exception
+    setup_tab = next(tab for tab in at.tabs if tab.label == "Setup")
+    setup_values = [str(getattr(item, "value", "")) for item in setup_tab]
+    assert any("Agent readiness" in value for value in setup_values)
+    assert any("Installed" in value for value in setup_values)
+    assert any("Logged in" in value for value in setup_values)
+    assert any("Works" in value for value in setup_values)
+    assert any("Not tested" in value for value in setup_values)
+    assert fake_client.agent_status_calls == 1
+
+
+def test_streamlit_app_setup_is_available_without_threads() -> None:
+    """The Setup tab is available before a user creates their first thread."""
+    fake_client = _FakeApiClient()
+    fake_client.threads.clear()
+    at = AppTest.from_file(APP_PATH)
+    at.session_state["api_client"] = fake_client
+
+    at.run()
+
+    assert not at.exception
+    assert any(tab.label == "Setup" for tab in at.tabs)
+    assert fake_client.agent_status_calls == 1
 
 
 def test_streamlit_app_new_conversation_clears_agent_context() -> None:
