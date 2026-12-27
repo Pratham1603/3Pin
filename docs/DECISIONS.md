@@ -41,3 +41,8 @@ Add a short entry at the end of each completed phase.
 
 - **Decision:** Check CLI presence and `--version` with a 15-second timeout; show sign-in as unknown for CLI agents with a terminal hint. Keep Works as not tested and omit a live test button.
 - **Why:** 3PIN can report installation without invoking auth flows or starting an agent run. A live test needs a deliberate sandbox run, so the page does not imply that installation proves task readiness.
+
+## Phase 7 — Isolated thread worktrees
+
+- **Decision:** Enable worktrees only when `WORKTREE_ROOT` is explicitly configured. Require a clean source Git repository and a managed root inside `ALLOWED_WORKSPACE_ROOTS` but outside the source repository. Keep non-Git and unborn repositories in the shared folder with a visible notice; block thread deletion when its worktree is dirty.
+- **Why:** Explicit configuration keeps current installs on their existing shared-folder behavior. Requiring a clean source gives each branch a clear starting commit, and preserving dirty worktrees avoids silently discarding agent changes.

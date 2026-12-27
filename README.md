@@ -70,6 +70,7 @@ FastAPI Backend (backend/app/main.py)  [optional Bearer auth via API_TOKEN]
 | `MONGO_DB` | `3pin` | MongoDB database name. |
 | `REDIS_URL` | `redis://127.0.0.1:6379/0` | Redis connection URL for live event streams. |
 | `ALLOWED_WORKSPACE_ROOTS` | `.` | Comma-separated or JSON list of allowed root directories for thread workspaces and git diffs. |
+| `WORKTREE_ROOT` | *(empty / off)* | Optional managed folder for isolated per-thread Git worktrees. It must be outside project repositories and inside an `ALLOWED_WORKSPACE_ROOTS` entry. |
 | `API_TOKEN` | *(empty / off)* | Optional single bearer token (`Authorization: Bearer <token>`). Off by default for local use. Leave `/health` open. |
 | `THREE_PIN_API_URL` | `http://127.0.0.1:8000` | Backend base URL used by the Streamlit UI. |
 | `THREE_PIN_API_TOKEN` | *(empty)* | Bearer token sent by the Streamlit UI when `API_TOKEN` is enabled on the backend. |
@@ -115,6 +116,19 @@ Use the sidebar to search the latest 100 threads, rename the selected thread, or
 The **Changes** tab shows tracked diffs and previews untracked UTF-8 text files up to 100 KB each; binary, non-UTF-8, unsafe, and oversized files are listed without a content preview. Edit approval cards show the diff supplied by the agent when present, and explain when the request has no preview content. Approval choices remain **Approve once** or **Decline**.
 
 The **Setup** tab checks each registered CLI with its `--version` command and a 15-second timeout. It shows sign-in guidance without running auth commands or storing credentials. **Works** remains **Not tested** until you run the agent in a sandbox thread.
+
+### Isolated thread worktrees
+
+Set `WORKTREE_ROOT` to a dedicated folder and include that folder in `ALLOWED_WORKSPACE_ROOTS` to enable isolated Git workspaces. For example:
+
+```dotenv
+ALLOWED_WORKSPACE_ROOTS=C:\Users\Pratham\agenthub-sandbox,C:\Users\Pratham\3pin-worktrees
+WORKTREE_ROOT=C:\Users\Pratham\3pin-worktrees
+```
+
+When a thread starts from a clean Git repository with a commit, 3PIN creates a `3pin/thread/<thread-id>` branch and a worktree at the configured root. The selected source folder stays pinned in the sidebar; the active worktree path and branch appear below it. The Changes tab compares the worktree with the commit the thread started from.
+
+3PIN refuses worktree creation when the source repository has tracked or untracked changes. Repositories without Git or without a commit continue in the shared folder, with the reason shown in the sidebar. Deleting a thread removes its worktree only when it is clean; uncommitted changes block deletion and remain on disk. Clean deletion leaves the branch available in the source repository.
 
 ---
 
@@ -173,7 +187,6 @@ Test coverage across the codebase:
 ## Future Upgrades
 
 - **Approvals flow:** Interactive per-tool `Approve` (`once`) / `Decline` (`reject`) is live for OpenCode; future upgrades can add diff previews inside edit approval cards, session-scoped read-only allowlists, and `supports_approvals` support across additional CLIs.
-- **Git worktrees per thread:** Allocate an isolated `git worktree` and branch per thread so multiple concurrent threads can edit the same repository without file conflicts.
 - **Docker per task:** Run each agent subprocess inside an ephemeral container with only the thread's workspace bind-mounted for stronger filesystem and network isolation.
 - **Mini agent:** Add a small built-in Python agent loop for lightweight local tasks when no external CLI is needed.
 - **More adapters:** Register Gemini CLI, Codex CLI, Claude Code, or other ACP-compliant CLIs once installed and inspected via `<cli> --help`.

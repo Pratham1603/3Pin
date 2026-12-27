@@ -49,3 +49,9 @@ Add a short entry at the end of each completed phase.
 - **What changed:** Added `/agents/status` and a Setup tab for installed version, sign-in guidance, and work-test state.
 - **Bugs found:** The Setup tab must remain available before any thread exists; the app now renders it in the empty state too.
 - **What a learner should understand:** An installed CLI and sign-in guidance do not prove an agent can complete a project task; this page labels the work check as not tested until a sandbox run is performed.
+
+## Phase 7 — Isolated thread worktrees
+
+- **What changed:** Added optional managed Git worktrees per thread, pinned source paths, base-commit diffs, dirty-worktree deletion protection, and sidebar indicators. Documented `WORKTREE_ROOT` setup and shared-folder fallback behavior.
+- **Bugs found:** Windows startup can take longer than the original approval test's 2.5-second poll window; increasing it to 5 seconds made the existing API test reliable in the full suite.
+- **What a learner should understand:** Worktrees isolate edits but do not eliminate the need to preserve user changes. Clean source state gives each thread a reproducible base; dirty output must stay available for review.
