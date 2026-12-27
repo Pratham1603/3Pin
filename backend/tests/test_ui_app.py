@@ -1,11 +1,34 @@
+import json
 from pathlib import Path
 from typing import Any
 
 from streamlit.testing.v1 import AppTest
 
 from ui.api_client import ApiClientError
+from backend.app.agents import parse_acp_permission_request
 
 APP_PATH = str(Path(__file__).resolve().parents[2] / "ui" / "app.py")
+EDIT_PERMISSION_FIXTURE = (
+    Path(__file__).resolve().parent
+    / "fixtures"
+    / "acp"
+    / "opencode_edit_reject_direct.jsonl"
+)
+
+
+def _captured_edit_permission_event(*, include_content: bool = True) -> dict[str, Any]:
+    for line in EDIT_PERMISSION_FIXTURE.read_text(encoding="utf-8").splitlines():
+        message = json.loads(line)["message"]
+        if message.get("method") == "session/request_permission":
+            event = parse_acp_permission_request(
+                message, thread_id="t1", run_id="run-1", request_id="req-edit-ui"
+            )
+            if not include_content:
+                permission = event.metadata["permission"]
+                permission["raw_details"].pop("content", None)
+                permission["raw_details"].get("rawInput", {}).pop("diff", None)
+            return event.model_dump(mode="json")
+    raise AssertionError("Captured fixture has no permission request")
 
 
 class _FakeApiClient:
@@ -122,6 +145,16 @@ class _FakeApiClient:
     def get_events(
         self, thread_id: str, *, after: str | None = None, limit: int = 200
     ) -> dict[str, Any]:
+        if self.pending_event_mode in {"captured_edit", "edit_without_content"}:
+            return {
+                "thread_id": thread_id,
+                "events": [
+                    _captured_edit_permission_event(
+                        include_content=self.pending_event_mode == "captured_edit"
+                    )
+                ],
+                "last_id": "4-0",
+            }
         if self.pending_event_mode == "usage":
             return {
                 "thread_id": thread_id,
@@ -413,6 +446,43 @@ def test_streamlit_app_renders_approval_card_and_submits_decision() -> None:
     approve_btn.click().run()
     assert not at.exception
     assert fake_client.approval_decisions == [("t1", "req-ui-1", "approve")]
+
+
+def test_streamlit_app_shows_captured_edit_preview() -> None:
+    """Edit approval card previews the diff fields from the real ACP fixture."""
+    fake_client = _FakeApiClient()
+    fake_client.pending_event_mode = "captured_edit"
+    fake_client.threads["t1"]["status"] = "running"
+    fake_client.threads["t1"]["active_run_id"] = "run-1"
+    fake_client.threads["t1"]["awaiting_approval"] = True
+    at = AppTest.from_file(APP_PATH)
+    at.session_state["api_client"] = fake_client
+
+    at.run()
+
+    assert not at.exception
+    assert any("Edit preview" in item.value for item in at.markdown)
+    assert any(
+        "Phase 5 edit preview test." in item.value and item.value.startswith("Index:")
+        for item in at.code
+    )
+
+
+def test_streamlit_app_explains_missing_edit_preview_content() -> None:
+    """Edit requests without captured diff content explain why no preview appears."""
+    fake_client = _FakeApiClient()
+    fake_client.pending_event_mode = "edit_without_content"
+    fake_client.threads["t1"]["status"] = "running"
+    fake_client.threads["t1"]["active_run_id"] = "run-1"
+    at = AppTest.from_file(APP_PATH)
+    at.session_state["api_client"] = fake_client
+
+    at.run()
+
+    assert not at.exception
+    assert any(
+        "did not include content to preview" in item.value for item in at.caption
+    )
 
 
 def test_streamlit_app_prompts_for_token_on_401() -> None:

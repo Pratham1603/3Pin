@@ -482,6 +482,45 @@ def test_replay_opencode_reject_permission_fixture() -> None:
     assert not any(e.is_error for e in update_events)
 
 
+def test_replay_opencode_edit_reject_fixture_preserves_preview_fields() -> None:
+    """The real rejected edit capture retains only captured preview fields."""
+    path = (
+        Path(__file__).resolve().parent
+        / "fixtures"
+        / "acp"
+        / "opencode_edit_reject_direct.jsonl"
+    )
+    permission_event = None
+    rejected = False
+    for line in path.read_text(encoding="utf-8").splitlines():
+        record = json.loads(line)
+        message = record["message"]
+        if message.get("method") == "session/request_permission":
+            permission_event = parse_acp_permission_request(
+                message, thread_id="t-edit", run_id="r-edit", request_id="req-edit"
+            )
+        elif (
+            record["direction"] == "outgoing"
+            and isinstance(message.get("result"), dict)
+            and message["result"].get("outcome", {}).get("optionId") == "reject"
+        ):
+            rejected = True
+
+    assert permission_event is not None
+    permission = permission_event.metadata["permission"]
+    assert permission["tool_kind"] == "edit"
+    assert permission["raw_details"]["content"] == [
+        {
+            "type": "diff",
+            "path": r"C:\Users\Pratham\agenthub-sandbox\phase5-edit-preview.txt",
+            "oldText": "",
+            "newText": "Phase 5 edit preview test.",
+        }
+    ]
+    assert "Index:" in permission["raw_details"]["rawInput"]["diff"]
+    assert rejected
+
+
 async def test_acp_adapter_unrejected_tool_failure_keeps_is_error_true() -> None:
     """Verify an unrejected failed tool call still produces TOOL_END with is_error=True."""
     adapter = AcpAdapter(make_fake_acp_config(supports_approvals=True))

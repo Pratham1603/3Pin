@@ -171,6 +171,31 @@ def _render_approval_card(
     raw_input = raw_details.get("rawInput") if isinstance(raw_details, dict) else None
     command = raw_input.get("command") if isinstance(raw_input, dict) else None
 
+    edit_preview = None
+    if kind == "edit" and isinstance(raw_details, dict):
+        if isinstance(raw_input, dict):
+            raw_diff = raw_input.get("diff")
+            if isinstance(raw_diff, str) and raw_diff.strip():
+                edit_preview = raw_diff
+        if edit_preview is None:
+            content = raw_details.get("content")
+            if isinstance(content, list):
+                preview_parts: list[str] = []
+                for item in content:
+                    if not isinstance(item, dict) or item.get("type") != "diff":
+                        continue
+                    path = item.get("path")
+                    old_text = item.get("oldText")
+                    new_text = item.get("newText")
+                    if not isinstance(old_text, str) or not isinstance(new_text, str):
+                        continue
+                    if isinstance(path, str) and path:
+                        preview_parts.append(f"--- {path}\n+++ {path}\n")
+                    preview_parts.extend(f"-{line}\n" for line in old_text.splitlines())
+                    preview_parts.extend(f"+{line}\n" for line in new_text.splitlines())
+                if preview_parts:
+                    edit_preview = "".join(preview_parts)
+
     clicked_key = f"approval_clicked_{req_id}"
     already_clicked = bool(st.session_state.get(clicked_key))
     resolved: set[str] = st.session_state.setdefault("resolved_approval_ids", set())
@@ -189,6 +214,13 @@ def _render_approval_card(
         if file_paths:
             paths_md = ", ".join(f"`{p}`" for p in file_paths)
             st.markdown(f"**Files:** {paths_md}")
+
+        if kind == "edit":
+            st.markdown("**Edit preview**")
+            if edit_preview:
+                st.code(edit_preview, language="diff")
+            else:
+                st.caption("This edit request did not include content to preview.")
 
         with st.expander("Raw details", expanded=False):
             st.json(raw_details)
