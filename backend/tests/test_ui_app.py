@@ -122,6 +122,21 @@ class _FakeApiClient:
     def get_events(
         self, thread_id: str, *, after: str | None = None, limit: int = 200
     ) -> dict[str, Any]:
+        if self.pending_event_mode == "usage":
+            return {
+                "thread_id": thread_id,
+                "events": [
+                    {
+                        "id": "3-0",
+                        "thread_id": thread_id,
+                        "run_id": "run-1",
+                        "type": "status",
+                        "text": "Context usage: 9000/200000 tokens",
+                        "metadata": {"kind": "usage"},
+                    }
+                ],
+                "last_id": "3-0",
+            }
         if self.pending_event_mode == "approval":
             return {
                 "thread_id": thread_id,
@@ -306,6 +321,36 @@ def test_streamlit_app_search_filters_thread_list() -> None:
     assert not at.exception
     assert any(caption.value == "No matching threads." for caption in at.sidebar.caption)
     assert at.session_state["selected_thread_id"] == "t1"
+
+
+def test_streamlit_app_renders_markdown_in_persisted_messages() -> None:
+    """Persisted assistant content keeps Streamlit Markdown formatting."""
+    fake_client = _FakeApiClient()
+    fake_client.threads["t1"]["messages"][1]["content"] = "**Hello user**"
+    at = AppTest.from_file(APP_PATH)
+    at.session_state["api_client"] = fake_client
+
+    at.run()
+
+    assert not at.exception
+    assert any(item.value == "**Hello user**" for item in at.markdown)
+
+
+def test_streamlit_app_shows_usage_status_caption() -> None:
+    """Usage status events are visible in the live output area."""
+    fake_client = _FakeApiClient()
+    fake_client.pending_event_mode = "usage"
+    fake_client.threads["t1"]["status"] = "running"
+    fake_client.threads["t1"]["active_run_id"] = "run-1"
+    at = AppTest.from_file(APP_PATH)
+    at.session_state["api_client"] = fake_client
+
+    at.run()
+
+    assert not at.exception
+    assert any(
+        item.value == "Context usage: 9000/200000 tokens" for item in at.caption
+    )
 
 
 def test_streamlit_app_creates_thread_and_submits_message() -> None:
