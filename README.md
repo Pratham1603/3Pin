@@ -108,6 +108,7 @@ FastAPI Backend (backend/app/main.py)  [optional Bearer auth via API_TOKEN]
 2. Add your sandbox folder to `ALLOWED_WORKSPACE_ROOTS` in `.env` (for example, `ALLOWED_WORKSPACE_ROOTS=.,C:\Users\Pratham\agenthub-sandbox`).
 3. **Permissions (Approvals):** 3PIN configures OpenCode per-process with `OPENCODE_PERMISSION={"edit":"ask","bash":"ask"}`, leaving your global `~/.config/opencode/` untouched. Every `edit` or `bash` call prompts an interactive **Approve** (`once`) / **Decline** (`reject`) card in the Chat tab (with a 120-second default timeout that auto-declines).
 4. Follow-up messages in a thread resume the same OpenCode session when supported. Use **New conversation** in the sidebar to clear that session context while keeping the visible message history.
+5. The **Model** dropdown loads the model choices advertised by OpenCode for the thread workspace. Your choice is saved per thread and applied with ACP `session/set_config_option` before each prompt; choose **Agent default** to return to OpenCode's default.
 
 ---
 

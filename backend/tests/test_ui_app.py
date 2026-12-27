@@ -26,7 +26,11 @@ class _FakeApiClient:
             {
                 "name": "fake",
                 "display_name": "Fake Agent",
-                "capabilities": {"supports_streaming": True, "supports_stop": True},
+                "capabilities": {
+                    "supports_streaming": True,
+                    "supports_stop": True,
+                    "supports_model_selection": True,
+                },
                 "available": True,
             }
         ]
@@ -39,6 +43,7 @@ class _FakeApiClient:
                 "status": "idle",
                 "active_run_id": None,
                 "agent_session_id": None,
+                "settings": {"model": None, "timeout_seconds": 600, "extra_args": []},
                 "last_error": None,
                 "messages": [
                     {"role": "user", "content": "Hello agent"},
@@ -72,6 +77,12 @@ class _FakeApiClient:
     def get_thread(self, thread_id: str) -> dict[str, Any]:
         return self.threads[thread_id]
 
+    def get_model_options(self, thread_id: str) -> list[dict[str, str]]:
+        return [
+            {"value": "fake/default", "name": "Fake Default"},
+            {"value": "fake/fast", "name": "Fake Fast"},
+        ]
+
     def create_thread(
         self, *, title: str = "New thread", agent: str = "fake", workspace: str = "."
     ) -> dict[str, Any]:
@@ -81,6 +92,7 @@ class _FakeApiClient:
             "title": title,
             "agent": agent,
             "workspace": workspace,
+            "settings": {"model": None, "timeout_seconds": 600, "extra_args": []},
             "status": "idle",
             "active_run_id": None,
             "last_error": None,
@@ -208,7 +220,7 @@ def test_streamlit_app_loads_and_shows_sidebar_tabs_and_changes() -> None:
     assert any("new_file.py" in m.value for m in at.markdown)
     assert any(btn.label == "Refresh" for btn in at.button)
     assert len(at.sidebar.button) >= 2  # "+ New thread" + "t1"
-    assert len(at.sidebar.selectbox) == 1
+    assert len(at.sidebar.selectbox) == 2
     assert len(at.sidebar.text_input) == 1
     assert len(at.chat_input) == 1
 
@@ -235,6 +247,20 @@ def test_streamlit_app_new_conversation_clears_agent_context() -> None:
 
     assert not at.exception
     assert fake_client.new_conversation_calls == ["t1"]
+
+
+def test_streamlit_app_model_picker_saves_thread_setting() -> None:
+    """The sidebar model picker is populated and stores the chosen thread model."""
+    fake_client = _FakeApiClient()
+    at = AppTest.from_file(APP_PATH)
+    at.session_state["api_client"] = fake_client
+    at.run()
+
+    model_picker = next(box for box in at.selectbox if box.label == "Model")
+    assert "Fake Fast" in model_picker.options
+    model_picker.set_value("fake/fast").run()
+
+    assert fake_client.threads["t1"]["settings"]["model"] == "fake/fast"
     assert fake_client.threads["t1"]["agent_session_id"] is None
 
 

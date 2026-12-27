@@ -85,15 +85,43 @@ def render_sidebar(
 
             agent_key = f"sidebar_agent_{tid}"
             ws_key = f"sidebar_workspace_{tid}"
+            model_key = f"sidebar_model_{tid}"
+
+            model_cache_key = (
+                f"{tid}:{current_agent}:{active_thread.get('workspace', '.')}"
+            )
+            if st.session_state.get("model_options_cache_key") != model_cache_key:
+                st.session_state.model_options_cache_key = model_cache_key
+                st.session_state.model_options_cache = []
+                try:
+                    st.session_state.model_options_cache = client.get_model_options(tid)
+                except ApiClientError:
+                    pass
+
+            agent_info = next(
+                (agent for agent in agents if agent["name"] == current_agent), {}
+            )
+            supports_model_selection = bool(
+                agent_info.get("capabilities", {}).get("supports_model_selection", False)
+            )
+            model_options = st.session_state.get("model_options_cache", [])
+            model_values = [""] + [option["value"] for option in model_options]
+            model_names = {option["value"]: option["name"] for option in model_options}
+            saved_model = (active_thread.get("settings") or {}).get("model") or ""
+            if st.session_state.get(model_key) not in model_values:
+                st.session_state[model_key] = saved_model if saved_model in model_values else ""
 
             def _on_agent_change() -> None:
                 chosen = st.session_state[agent_key]
                 if chosen == active_thread.get("agent"):
                     return
                 try:
-                    client.update_thread(tid, agent=chosen)
+                    current_settings = dict(active_thread.get("settings") or {})
+                    current_settings["model"] = None
+                    client.update_thread(tid, agent=chosen, settings=current_settings)
                     st.session_state.ui_error = None
                     st.session_state.default_agent = chosen
+                    st.session_state.model_options_cache_key = None
                 except ApiClientError as exc:
                     st.session_state.ui_error = exc.message
                     st.session_state[agent_key] = active_thread.get("agent", agent_names[0])
@@ -106,8 +134,20 @@ def render_sidebar(
                     client.update_thread(tid, workspace=chosen_ws)
                     st.session_state.ui_error = None
                     st.session_state.default_workspace = chosen_ws
+                    st.session_state.model_options_cache_key = None
                 except ApiClientError as exc:
                     st.session_state.ui_error = exc.message
+
+            def _on_model_change() -> None:
+                chosen_model = st.session_state[model_key] or None
+                current_settings = dict(active_thread.get("settings") or {})
+                current_settings["model"] = chosen_model
+                try:
+                    client.update_thread(tid, settings=current_settings)
+                    st.session_state.ui_error = None
+                except ApiClientError as exc:
+                    st.session_state.ui_error = exc.message
+                    st.session_state[model_key] = saved_model
 
             st.selectbox(
                 "Agent",
@@ -126,6 +166,24 @@ def render_sidebar(
                 on_change=_on_workspace_change,
                 help="Local folder path inside ALLOWED_WORKSPACE_ROOTS",
             )
+            if supports_model_selection and model_options:
+                st.selectbox(
+                    "Model",
+                    options=model_values,
+                    format_func=lambda value: (
+                        "Agent default" if not value else model_names.get(value, value)
+                    ),
+                    key=model_key,
+                    disabled=is_running,
+                    on_change=_on_model_change,
+                    help="Choose the model used for this thread's agent session.",
+                )
+            elif (
+                supports_model_selection
+                and st.session_state.get("model_options_cache_key") == model_cache_key
+            ):
+                if "model_options_cache" in st.session_state:
+                    st.caption("Model choices are unavailable for this workspace right now.")
             if not is_running and st.button(
                 "New conversation",
                 key=f"new_conversation_{tid}",
