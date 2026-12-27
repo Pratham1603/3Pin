@@ -5,6 +5,7 @@ from backend.app.api.schemas import (
     ApprovalDecisionRequest,
     CreateMessageRequest,
     CreateThreadRequest,
+    ModelOption,
     RunStartedResponse,
     ThreadDetailResponse,
     UpdateThreadRequest,
@@ -89,6 +90,49 @@ async def get_thread(thread_id: str, request: Request) -> ThreadDetailResponse:
         )
     messages = await message_repo.list_by_thread(thread_id)
     return ThreadDetailResponse(**thread.model_dump(), messages=messages)
+
+
+@router.get("/{thread_id}/model-options", response_model=list[ModelOption])
+async def get_thread_model_options(
+    thread_id: str, request: Request
+) -> list[ModelOption]:
+    """Load model choices from the selected agent for an idle thread."""
+    thread_repo: ThreadRepository = request.app.state.thread_repo
+    runner: AgentRunner = request.app.state.agent_runner
+    registry: AgentRegistry = request.app.state.agent_registry
+    settings: Settings = request.app.state.settings
+    thread = await thread_repo.get(thread_id)
+    if thread is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Thread not found: {thread_id}",
+        )
+    if runner.is_running(thread_id) or thread.status == ThreadStatus.RUNNING:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Thread {thread_id} is currently running",
+        )
+
+    agent_info = registry.get(thread.agent)
+    if not agent_info.capabilities.supports_model_selection:
+        return []
+    try:
+        workspace = validate_workspace(thread.workspace, settings.allowed_workspace_roots)
+        adapter = registry.create(thread.agent)
+        return [
+            ModelOption.model_validate(option)
+            for option in await adapter.get_model_options(str(workspace))
+        ]
+    except WorkspaceValidationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"Could not load model options for {thread.agent}.",
+        ) from exc
 
 
 @router.patch("/{thread_id}", response_model=Thread)

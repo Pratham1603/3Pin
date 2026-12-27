@@ -727,6 +727,92 @@ class AcpAdapter(AgentAdapter):
         except Exception:
             pass
 
+    async def get_model_options(self, workspace: str) -> list[dict[str, str]]:
+        """Start a short ACP session and return its advertised model choices."""
+        if not self.capabilities.supports_model_selection:
+            return []
+
+        stderr_chunks: list[str] = []
+        stderr_task: asyncio.Task[None] | None = None
+        queue: asyncio.Queue[AgentEvent | None] = asyncio.Queue()
+        client = _AdapterAcpClient(
+            queue,
+            thread_id="model-options",
+            run_id=uuid4().hex,
+            supports_approvals=self.capabilities.supports_approvals,
+            approval_timeout_seconds=self._config.approval_timeout_seconds,
+            pending_permissions={},
+            resolved_permission_ids=set(),
+        )
+        executable = resolve_command(self._config.command)
+        proc_env = build_agent_env(self._config.env)
+
+        async with spawn_agent_process(
+            client,
+            executable,
+            *self._config.args,
+            env=proc_env,
+            cwd=workspace,
+            transport_kwargs={
+                "limit": DEFAULT_STDIO_BUFFER_LIMIT_BYTES,
+                "shutdown_timeout": 2.0,
+            },
+        ) as (conn, proc):
+            stderr_task = asyncio.create_task(self._drain_stderr(proc, stderr_chunks))
+            session_id: str | None = None
+            try:
+                init_response = await asyncio.wait_for(
+                    conn.initialize(
+                        protocol_version=PROTOCOL_VERSION,
+                        client_capabilities=ClientCapabilities(),
+                        client_info=Implementation(
+                            name="3pin", title="3PIN", version="0.1.0"
+                        ),
+                    ),
+                    timeout=self._config.init_timeout_seconds,
+                )
+                session = await asyncio.wait_for(
+                    conn.new_session(cwd=workspace, mcp_servers=[]),
+                    timeout=self._config.init_timeout_seconds,
+                )
+                session_id = session.session_id
+                model_option = next(
+                    (
+                        option
+                        for option in (session.config_options or [])
+                        if getattr(option, "id", None) == "model"
+                        and getattr(option, "type", None) == "select"
+                    ),
+                    None,
+                )
+                if model_option is None:
+                    return []
+
+                choices: list[dict[str, str]] = []
+                for item in getattr(model_option, "options", []):
+                    nested = getattr(item, "options", None)
+                    values = nested if isinstance(nested, list) else [item]
+                    for value in values:
+                        option_value = getattr(value, "value", None)
+                        option_name = getattr(value, "name", None)
+                        if isinstance(option_value, str) and isinstance(option_name, str):
+                            choices.append({"value": option_value, "name": option_name})
+                return choices
+            finally:
+                if session_id is not None:
+                    agent_caps = init_response.agent_capabilities
+                    session_caps = agent_caps.session_capabilities if agent_caps else None
+                    if session_caps is not None and session_caps.close is not None:
+                        with contextlib.suppress(Exception):
+                            await asyncio.wait_for(
+                                conn.close_session(session_id=session_id),
+                                timeout=self._config.stop_timeout_seconds,
+                            )
+                if stderr_task is not None:
+                    stderr_task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError, Exception):
+                        await stderr_task
+
     async def _run_session(
         self,
         *,
@@ -826,6 +912,37 @@ class AcpAdapter(AgentAdapter):
                             run_id=run_id,
                             type=AgentEventType.STATUS,
                             text=context_status,
+                        )
+                    )
+
+                if settings.model is not None:
+                    model_response = await asyncio.wait_for(
+                        conn.set_config_option(
+                            config_id="model",
+                            session_id=self._session_id,
+                            value=settings.model,
+                        ),
+                        timeout=self._config.init_timeout_seconds,
+                    )
+                    model_option = next(
+                        (
+                            option
+                            for option in (model_response.config_options or [])
+                            if getattr(option, "id", None) == "model"
+                        ),
+                        None,
+                    )
+                    current_model = getattr(model_option, "current_value", None)
+                    if current_model != settings.model:
+                        raise RuntimeError(
+                            f"Agent did not apply selected model {settings.model!r}"
+                        )
+                    await self._queue.put(
+                        AgentEvent(
+                            thread_id=thread_id,
+                            run_id=run_id,
+                            type=AgentEventType.STATUS,
+                            text=f"Using model {settings.model}",
                         )
                     )
 

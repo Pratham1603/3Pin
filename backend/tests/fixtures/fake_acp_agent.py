@@ -31,6 +31,10 @@ from acp.schema import (
     ToolCallUpdate,
     SessionCapabilities,
     SessionResumeCapabilities,
+    SessionConfigOptionSelect,
+    SessionConfigSelectOption,
+    SessionConfigOptionsCapabilities,
+    SetSessionConfigOptionResponse,
 )
 
 
@@ -43,12 +47,15 @@ class FakeAcpAgent(Agent):
         hang_init: bool = False,
         supports_resume: bool = False,
         fail_resume: bool = False,
+        supports_model_selection: bool = False,
     ) -> None:
         self._hang_init = hang_init
         self._supports_resume = supports_resume
         self._fail_resume = fail_resume
+        self._supports_model_selection = supports_model_selection
         self._conn: Client | None = None
         self._cancel_events: dict[str, asyncio.Event] = {}
+        self._models: dict[str, str] = {}
 
     def on_connect(self, conn: Client) -> None:
         self._conn = conn
@@ -57,10 +64,15 @@ class FakeAcpAgent(Agent):
         if self._hang_init:
             await asyncio.sleep(30.0)
         capabilities = None
-        if self._supports_resume:
+        if self._supports_resume or self._supports_model_selection:
             capabilities = AgentCapabilities(
                 session_capabilities=SessionCapabilities(
-                    resume=SessionResumeCapabilities()
+                    resume=SessionResumeCapabilities() if self._supports_resume else None,
+                    options=(
+                        SessionConfigOptionsCapabilities()
+                        if self._supports_model_selection
+                        else None
+                    ),
                 )
             )
         return InitializeResponse(
@@ -71,7 +83,33 @@ class FakeAcpAgent(Agent):
     async def new_session(self, cwd: str, **kwargs: Any) -> NewSessionResponse:
         session_id = uuid4().hex
         self._cancel_events[session_id] = asyncio.Event()
-        return NewSessionResponse(session_id=session_id)
+        config_options = None
+        if self._supports_model_selection:
+            self._models[session_id] = "fake/default"
+            config_options = [self._model_option(session_id)]
+        return NewSessionResponse(session_id=session_id, config_options=config_options)
+
+    def _model_option(self, session_id: str) -> SessionConfigOptionSelect:
+        return SessionConfigOptionSelect(
+            id="model",
+            name="Model",
+            category="model",
+            current_value=self._models[session_id],
+            options=[
+                SessionConfigSelectOption(value="fake/default", name="Fake Default"),
+                SessionConfigSelectOption(value="fake/fast", name="Fake Fast"),
+            ],
+        )
+
+    async def set_config_option(
+        self, config_id: str, session_id: str, value: str | bool, **kwargs: Any
+    ) -> SetSessionConfigOptionResponse:
+        if not self._supports_model_selection or config_id != "model" or not isinstance(value, str):
+            raise RequestError.method_not_found("session/set_config_option")
+        if value not in {"fake/default", "fake/fast"}:
+            raise RequestError.invalid_params("Unknown fake model")
+        self._models[session_id] = value
+        return SetSessionConfigOptionResponse(config_options=[self._model_option(session_id)])
 
     async def resume_session(
         self, session_id: str, cwd: str, **kwargs: Any
@@ -287,12 +325,14 @@ if __name__ == "__main__":
     hang_init = "--hang-init" in sys.argv[1:]
     supports_resume = "--supports-resume" in sys.argv[1:]
     fail_resume = "--fail-resume" in sys.argv[1:]
+    supports_model_selection = "--supports-model-selection" in sys.argv[1:]
     asyncio.run(
         run_agent(
             FakeAcpAgent(
                 hang_init=hang_init,
                 supports_resume=supports_resume,
                 fail_resume=fail_resume,
+                supports_model_selection=supports_model_selection,
             )
         )
     )

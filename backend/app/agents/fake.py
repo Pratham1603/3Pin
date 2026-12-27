@@ -34,6 +34,13 @@ class FakeAdapter(AgentAdapter):
         self._started: bool = False
         self._stop_event = asyncio.Event()
 
+    async def get_model_options(self, workspace: str) -> list[dict[str, str]]:
+        """Return deterministic choices for exercising the model picker."""
+        return [
+            {"value": "fake/default", "name": "Fake Default"},
+            {"value": "fake/fast", "name": "Fake Fast"},
+        ]
+
     async def start(
         self,
         prompt: str,

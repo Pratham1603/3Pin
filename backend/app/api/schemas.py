@@ -29,6 +29,13 @@ class ThreadDetailResponse(Thread):
     messages: list[Message] = Field(default_factory=list)
 
 
+class ModelOption(BaseModel):
+    """Selectable model returned by an agent session."""
+
+    value: str
+    name: str
+
+
 class CreateMessageRequest(BaseModel):
     """Request payload to post a user prompt and trigger an agent run."""
 

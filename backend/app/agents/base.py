@@ -50,6 +50,10 @@ class AgentAdapter(ABC):
     async def stop(self) -> None:
         """Stop the active agent run cleanly."""
 
+    async def get_model_options(self, workspace: str) -> list[dict[str, str]]:
+        """Return the agent's available model choices for this workspace."""
+        return []
+
     async def resolve_permission(
         self, request_id: str, decision: Literal["approve", "decline"]
     ) -> None:

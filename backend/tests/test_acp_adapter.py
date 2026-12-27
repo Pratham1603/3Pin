@@ -30,6 +30,7 @@ def make_fake_acp_config(
     init_timeout: float = 10.0,
     supports_approvals: bool = False,
     supports_resume: bool = False,
+    supports_model_selection: bool = False,
     fail_resume: bool = False,
     approval_timeout: float = 120.0,
 ) -> AcpAgentConfig:
@@ -41,6 +42,8 @@ def make_fake_acp_config(
         args.append("--supports-resume")
     if fail_resume:
         args.append("--fail-resume")
+    if supports_model_selection:
+        args.append("--supports-model-selection")
     return AcpAgentConfig(
         id="fake-acp",
         display_name="Fake ACP Agent",
@@ -50,7 +53,7 @@ def make_fake_acp_config(
             supports_streaming=True,
             supports_stop=True,
             supports_approvals=supports_approvals,
-            supports_model_selection=False,
+            supports_model_selection=supports_model_selection,
             supports_resume=supports_resume,
         ),
         init_timeout_seconds=init_timeout,
@@ -163,6 +166,30 @@ async def test_acp_adapter_falls_back_to_new_session_when_resume_fails() -> None
         and e.text == "Could not resume prior context; started a new session."
         for e in events
     )
+
+
+async def test_acp_adapter_applies_selected_model_before_prompt() -> None:
+    """The selected model is set through ACP before the prompt is sent."""
+    adapter = AcpAdapter(make_fake_acp_config(supports_model_selection=True))
+    await adapter.start(
+        "Say hi",
+        os.getcwd(),
+        AgentSettings(model="fake/fast", timeout_seconds=10),
+        thread_id="t-model",
+        run_id="r-model",
+    )
+    events = await asyncio.wait_for(_collect_all(adapter), timeout=8.0)
+    assert any(event.text == "Using model fake/fast" for event in events)
+    assert adapter.agent_session_id is not None
+
+
+async def test_acp_adapter_reads_model_options_from_session() -> None:
+    """The model picker gets its options from the ACP session response."""
+    adapter = AcpAdapter(make_fake_acp_config(supports_model_selection=True))
+    assert await adapter.get_model_options(os.getcwd()) == [
+        {"value": "fake/default", "name": "Fake Default"},
+        {"value": "fake/fast", "name": "Fake Fast"},
+    ]
 
 
 async def test_acp_adapter_stop_sends_cancel() -> None:
@@ -549,6 +576,52 @@ def test_replay_opencode_resume_fixture() -> None:
     assert stop_reasons == ["end_turn", "end_turn"]
 
 
+def test_replay_opencode_model_option_fixture() -> None:
+    """The real model option call changes OpenCode's current model value."""
+    path = Path(__file__).resolve().parent / "fixtures" / "acp" / "opencode_model_option.jsonl"
+    records = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    set_request = next(
+        record["message"]
+        for record in records
+        if record["direction"] == "outgoing"
+        and record["message"].get("method") == "session/set_config_option"
+    )
+    set_result = next(
+        record["message"]["result"]
+        for record in records
+        if record["direction"] == "incoming"
+        and record["message"].get("id") == set_request["id"]
+    )
+    model = "opencode/deepseek-v4.1-flash-free"
+    assert set_request["params"]["configId"] == "model"
+    assert set_request["params"]["value"] == model
+    model_option = next(option for option in set_result["configOptions"] if option["id"] == "model")
+    assert model_option["currentValue"] == model
+
+
+def test_replay_opencode_initial_model_option_is_ignored() -> None:
+    """OpenCode reports its default after an initial configOptions request."""
+    path = Path(__file__).resolve().parent / "fixtures" / "acp" / "opencode_model_selection.jsonl"
+    records = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    request = next(
+        record["message"]
+        for record in records
+        if record["direction"] == "outgoing"
+        and record["message"].get("method") == "session/new"
+    )
+    response = next(
+        record["message"]["result"]
+        for record in records
+        if record["direction"] == "incoming"
+        and record["message"].get("id") == request["id"]
+    )
+    assert request["params"]["configOptions"][0]["value"] == (
+        "opencode/deepseek-v4.1-flash-free"
+    )
+    model_option = next(option for option in response["configOptions"] if option["id"] == "model")
+    assert model_option["currentValue"] == "opencode/big-pickle"
+
+
 def test_registry_registers_acp_agent_entries() -> None:
     """Verify AgentRegistry stores ACP configs and validates agent names."""
     registry = AgentRegistry()
@@ -570,3 +643,4 @@ def test_default_opencode_registry_enables_captured_session_resume() -> None:
     config = create_default_registry().get_acp_config("opencode")
     assert config is not None
     assert config.capabilities.supports_resume is True
+    assert config.capabilities.supports_model_selection is True

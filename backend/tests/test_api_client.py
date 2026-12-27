@@ -49,6 +49,14 @@ def test_api_client_success_endpoints() -> None:
                 200,
                 json={"id": "t1", "status": "running", "awaiting_approval": False},
             )
+        if request.url.path == "/threads/t1/model-options":
+            return httpx.Response(
+                200,
+                json=[
+                    {"value": "fake/default", "name": "Fake Default"},
+                    {"value": "fake/fast", "name": "Fake Fast"},
+                ],
+            )
         return httpx.Response(404, json={"detail": "Not found"})
 
     client = _make_client(handler)
@@ -56,6 +64,7 @@ def test_api_client_success_endpoints() -> None:
     assert client.create_thread()["id"] == "t1"
     assert len(client.list_threads()) == 1
     assert client.get_thread("t1")["id"] == "t1"
+    assert client.get_model_options("t1")[1]["value"] == "fake/fast"
     assert client.update_thread("t1", agent="fake")["agent"] == "fake"
     assert client.send_message("t1", "hello")["run_id"] == "r1"
     ev = client.get_events("t1", after="9-0")

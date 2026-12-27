@@ -276,6 +276,13 @@ async def test_list_agents_and_thread_crud_validation(tmp_path: Path) -> None:
         assert created.status_code == 201
         thread_id = created.json()["id"]
 
+        model_options = await client.get(f"/threads/{thread_id}/model-options")
+        assert model_options.status_code == 200
+        assert model_options.json() == [
+            {"value": "fake/default", "name": "Fake Default"},
+            {"value": "fake/fast", "name": "Fake Fast"},
+        ]
+
         # GET /threads + GET /threads/{id}
         listed = await client.get("/threads")
         assert listed.status_code == 200
@@ -296,6 +303,19 @@ async def test_list_agents_and_thread_crud_validation(tmp_path: Path) -> None:
         assert patched.json()["title"] == "Updated"
         assert patched.json()["agent"] == "slow-fake"
         assert patched.json()["workspace"] == str(sub_dir)
+
+        model_patched = await client.patch(
+            f"/threads/{thread_id}",
+            json={
+                "settings": {
+                    "model": "fake/fast",
+                    "timeout_seconds": 600,
+                    "extra_args": [],
+                }
+            },
+        )
+        assert model_patched.status_code == 200
+        assert model_patched.json()["settings"]["model"] == "fake/fast"
 
         assert (
             await client.patch(f"/threads/{thread_id}", json={"agent": "bad-agent"})

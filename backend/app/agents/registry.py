@@ -119,7 +119,7 @@ def create_default_registry() -> AgentRegistry:
                 supports_streaming=True,
                 supports_stop=True,
                 supports_approvals=True,
-                supports_model_selection=False,
+                supports_model_selection=True,
                 supports_resume=True,
             ),
         )

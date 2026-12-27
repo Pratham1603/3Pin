@@ -140,6 +140,10 @@ class ThreePinClient:
         """Fetch thread details and persisted messages via GET /threads/{id}."""
         return dict(self._request("GET", f"/threads/{thread_id}"))
 
+    def get_model_options(self, thread_id: str) -> list[dict[str, str]]:
+        """Fetch model choices reported by the thread's agent."""
+        return list(self._request("GET", f"/threads/{thread_id}/model-options"))
+
     def update_thread(
         self,
         thread_id: str,
@@ -147,6 +151,7 @@ class ThreePinClient:
         title: str | None = None,
         agent: str | None = None,
         workspace: str | None = None,
+        settings: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Update thread configuration via PATCH /threads/{id}."""
         body: dict[str, Any] = {}
@@ -156,6 +161,8 @@ class ThreePinClient:
             body["agent"] = agent
         if workspace is not None:
             body["workspace"] = workspace
+        if settings is not None:
+            body["settings"] = settings
         return dict(self._request("PATCH", f"/threads/{thread_id}", json_body=body))
 
     def send_message(self, thread_id: str, content: str) -> dict[str, Any]:
