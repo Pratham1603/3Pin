@@ -45,6 +45,27 @@ async def test_git_diff_modified_and_untracked_files(tmp_path: Path) -> None:
     assert "-print('v1')" in result.diff
     assert "+print('v2')" in result.diff
     assert result.untracked_files == ["notes.txt"]
+    assert result.untracked_previews == {"notes.txt": "untracked\n"}
+    assert result.untracked_skipped == {}
+
+
+async def test_git_diff_skips_binary_and_oversized_untracked_files(tmp_path: Path) -> None:
+    """Untracked previews are text-only and bounded per file."""
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    (repo / "notes.txt").write_text("hello", encoding="utf-8")
+    (repo / "image.bin").write_bytes(b"\x00\x01")
+    (repo / "large.txt").write_text("long enough", encoding="utf-8")
+
+    result = await get_git_diff(
+        str(repo), [str(tmp_path)], max_untracked_file_bytes=8
+    )
+
+    assert result.untracked_previews == {"notes.txt": "hello"}
+    assert result.untracked_skipped == {
+        "image.bin": "Binary files are not previewed.",
+        "large.txt": "File exceeds the 8-byte preview limit.",
+    }
 
 
 async def test_git_diff_repo_without_commits_yet(tmp_path: Path) -> None:

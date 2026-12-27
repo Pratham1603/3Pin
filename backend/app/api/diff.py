@@ -42,5 +42,7 @@ async def get_thread_diff(thread_id: str, request: Request) -> GitDiffResponse:
         is_git_repo=result.is_git_repo,
         diff=result.diff,
         untracked_files=result.untracked_files,
+        untracked_previews=result.untracked_previews,
+        untracked_skipped=result.untracked_skipped,
         truncated=result.truncated,
     )

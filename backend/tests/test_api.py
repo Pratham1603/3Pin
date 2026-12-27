@@ -516,6 +516,8 @@ async def test_get_thread_diff_endpoint_and_errors(tmp_path: Path) -> None:
         assert payload["is_git_repo"] is True
         assert "+x = 2" in payload["diff"]
         assert payload["untracked_files"] == ["new.txt"]
+        assert payload["untracked_previews"] == {"new.txt": "new\n"}
+        assert payload["untracked_skipped"] == {}
         assert payload["truncated"] is False
 
         # Shrink allowed_workspace_roots on app.state.settings to verify 422 guard

@@ -59,11 +59,13 @@ class EventListResponse(BaseModel):
 
 
 class GitDiffResponse(BaseModel):
-    """Read-only git diff and untracked file list for a thread workspace."""
+    """Read-only git diff and bounded untracked text previews for a workspace."""
 
     is_git_repo: bool
     diff: str = ""
     untracked_files: list[str] = Field(default_factory=list)
+    untracked_previews: dict[str, str] = Field(default_factory=dict)
+    untracked_skipped: dict[str, str] = Field(default_factory=dict)
     truncated: bool = False
 
 

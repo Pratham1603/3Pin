@@ -224,6 +224,8 @@ class _FakeApiClient:
             "is_git_repo": True,
             "diff": "diff --git a/app.py b/app.py\n+print('hi')\n",
             "untracked_files": ["new_file.py"],
+            "untracked_previews": {"new_file.py": "print('new')\n"},
+            "untracked_skipped": {},
             "truncated": False,
         }
 
@@ -237,7 +239,8 @@ def test_streamlit_app_loads_and_shows_sidebar_tabs_and_changes() -> None:
     assert not at.exception
     assert any("Fix login bug" in h.value for h in at.header)
     assert any("+print('hi')" in c.value for c in at.code)
-    assert any("new_file.py" in m.value for m in at.markdown)
+    preview = next(exp for exp in at.expander if exp.label == "new_file.py")
+    assert preview.proto.expanded is False
     assert any(btn.label == "Refresh" for btn in at.button)
     assert len(at.sidebar.button) >= 2  # "+ New thread" + "t1"
     assert len(at.sidebar.selectbox) == 2

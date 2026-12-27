@@ -9,6 +9,7 @@ from backend.app.services.workspace import validate_workspace
 
 DEFAULT_GIT_TIMEOUT_SECONDS = 15.0
 DEFAULT_MAX_DIFF_BYTES = 200_000
+DEFAULT_MAX_UNTRACKED_FILE_BYTES = 100 * 1024
 
 
 class GitUnavailableError(RuntimeError):
@@ -21,6 +22,8 @@ class GitDiffResult(BaseModel):
     is_git_repo: bool
     diff: str = ""
     untracked_files: list[str] = Field(default_factory=list)
+    untracked_previews: dict[str, str] = Field(default_factory=dict)
+    untracked_skipped: dict[str, str] = Field(default_factory=dict)
     truncated: bool = False
 
 
@@ -61,6 +64,7 @@ async def get_git_diff(
     allowed_roots: list[str],
     *,
     max_bytes: int = DEFAULT_MAX_DIFF_BYTES,
+    max_untracked_file_bytes: int = DEFAULT_MAX_UNTRACKED_FILE_BYTES,
     timeout: float = DEFAULT_GIT_TIMEOUT_SECONDS,
 ) -> GitDiffResult:
     """Return read-only tracked diff and untracked files for a validated workspace."""
@@ -105,6 +109,39 @@ async def get_git_diff(
     )
     untracked_files = [line for line in untracked_out.splitlines() if line]
 
+    untracked_previews: dict[str, str] = {}
+    untracked_skipped: dict[str, str] = {}
+    for relative_path in untracked_files:
+        candidate = workspace_path / relative_path
+        try:
+            file_path = candidate.resolve(strict=True)
+            file_path.relative_to(workspace_path)
+            if not file_path.is_file():
+                untracked_skipped[relative_path] = "Not a regular file."
+                continue
+            with file_path.open("rb") as file_handle:
+                content = file_handle.read(max_untracked_file_bytes + 1)
+        except (OSError, RuntimeError, ValueError):
+            untracked_skipped[relative_path] = "Could not safely read this file."
+            continue
+
+        if len(content) > max_untracked_file_bytes:
+            untracked_skipped[relative_path] = (
+                f"File exceeds the {max_untracked_file_bytes}-byte preview limit."
+            )
+            continue
+        if b"\x00" in content:
+            untracked_skipped[relative_path] = "Binary files are not previewed."
+            continue
+        try:
+            untracked_previews[relative_path] = content.decode("utf-8").replace(
+                "\r\n", "\n"
+            )
+        except UnicodeDecodeError:
+            untracked_skipped[relative_path] = (
+                "Binary or non-UTF-8 files are not previewed."
+            )
+
     truncated = False
     diff_bytes = diff_out.encode("utf-8", errors="replace")
     if len(diff_bytes) > max_bytes:
@@ -115,5 +152,7 @@ async def get_git_diff(
         is_git_repo=True,
         diff=diff_out,
         untracked_files=untracked_files,
+        untracked_previews=untracked_previews,
+        untracked_skipped=untracked_skipped,
         truncated=truncated,
     )

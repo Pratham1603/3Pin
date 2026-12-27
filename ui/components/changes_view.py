@@ -48,7 +48,15 @@ def render_changes_tab(client: ThreePinClient, thread: dict[str, Any]) -> None:
     untracked = data.get("untracked_files") or []
     if untracked:
         st.subheader("Untracked files")
+        previews = data.get("untracked_previews") or {}
+        skipped = data.get("untracked_skipped") or {}
         for path in untracked:
-            st.markdown(f"- `{path}`")
+            if path in previews:
+                with st.expander(path, expanded=False):
+                    st.code(previews[path], language=None)
+            else:
+                st.markdown(f"- `{path}`")
+                if path in skipped:
+                    st.caption(skipped[path])
     else:
         st.caption("No untracked files.")
