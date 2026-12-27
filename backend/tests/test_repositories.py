@@ -55,6 +55,23 @@ class FakeAsyncCollection:
                 return deepcopy(doc)
         return None
 
+    async def delete_one(self, query: dict[str, Any]) -> Any:
+        for doc_id, doc in list(self.docs.items()):
+            if all(doc.get(key) == value for key, value in query.items()):
+                del self.docs[doc_id]
+                return type("DeleteResult", (), {"deleted_count": 1})()
+        return type("DeleteResult", (), {"deleted_count": 0})()
+
+    async def delete_many(self, query: dict[str, Any]) -> Any:
+        matched = [
+            doc_id
+            for doc_id, doc in self.docs.items()
+            if all(doc.get(key) == value for key, value in query.items())
+        ]
+        for doc_id in matched:
+            del self.docs[doc_id]
+        return type("DeleteResult", (), {"deleted_count": len(matched)})()
+
     def find(self, query: dict[str, Any] | None = None) -> FakeAsyncCursor:
         query = query or {}
         matched = [
@@ -208,3 +225,25 @@ async def test_message_repository_append_and_list_chronological() -> None:
 
     limited = await repo.list_by_thread("t1", limit=1)
     assert [m.id for m in limited] == ["m1"]
+
+
+async def test_repositories_delete_thread_and_its_messages() -> None:
+    """Delete helpers remove only the requested thread and its messages."""
+    db = FakeAsyncDatabase()
+    threads = ThreadRepository(db)  # type: ignore[arg-type]
+    messages = MessageRepository(db)  # type: ignore[arg-type]
+    await threads.create(Thread(id="t1"))
+    await threads.create(Thread(id="t2"))
+    await messages.append(
+        Message(thread_id="t1", role=MessageRole.USER, content="one")
+    )
+    await messages.append(
+        Message(thread_id="t2", role=MessageRole.USER, content="two")
+    )
+
+    assert await messages.delete_by_thread("t1") == 1
+    assert await threads.delete("t1") is True
+    assert await threads.delete("t1") is False
+    assert await threads.get("t1") is None
+    assert await threads.get("t2") is not None
+    assert [message.content for message in await messages.list_by_thread("t2")] == ["two"]

@@ -1,4 +1,4 @@
-from fastapi import APIRouter, HTTPException, Request, status
+from fastapi import APIRouter, HTTPException, Request, Response, status
 
 from backend.app.agents import AgentRegistry, UnknownAgentError
 from backend.app.api.schemas import (
@@ -11,6 +11,7 @@ from backend.app.api.schemas import (
     UpdateThreadRequest,
 )
 from backend.app.config import Settings
+from backend.app.db.redis_client import thread_stream_key
 from backend.app.db.repositories import MessageRepository, ThreadRepository
 from backend.app.models import Message, MessageRole, Thread, ThreadStatus
 from backend.app.services import (
@@ -178,6 +179,35 @@ async def update_thread(
             detail=f"Thread not found: {thread_id}",
         )
     return updated
+
+
+@router.delete("/{thread_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_thread(thread_id: str, request: Request) -> Response:
+    """Delete an idle thread, its messages, and its live-event stream."""
+    thread_repo: ThreadRepository = request.app.state.thread_repo
+    message_repo: MessageRepository = request.app.state.message_repo
+    runner: AgentRunner = request.app.state.agent_runner
+    thread = await thread_repo.get(thread_id)
+    if thread is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Thread not found: {thread_id}",
+        )
+    if runner.is_running(thread_id) or thread.status == ThreadStatus.RUNNING:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Thread {thread_id} is currently running and cannot be deleted",
+        )
+
+    redis_client = request.app.state.redis_client
+    await redis_client.delete(thread_stream_key(thread_id))
+    await message_repo.delete_by_thread(thread_id)
+    if not await thread_repo.delete(thread_id):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Thread not found: {thread_id}",
+        )
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 def _derive_thread_title(prompt: str, max_length: int = 40) -> str:

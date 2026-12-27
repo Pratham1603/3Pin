@@ -56,6 +56,11 @@ class ThreadRepository:
             return None
         return Thread.model_validate(_from_mongo_doc(doc))
 
+    async def delete(self, thread_id: str) -> bool:
+        """Delete a thread document and report whether it existed."""
+        result = await self._collection.delete_one({"_id": thread_id})
+        return result.deleted_count > 0
+
     async def list(self, limit: int = 100) -> list[Thread]:
         """List threads ordered by most recently updated first."""
         cursor = self._collection.find().sort([("updated_at", DESCENDING), ("_id", ASCENDING)]).limit(limit)
@@ -157,3 +162,8 @@ class MessageRepository:
         )
         docs = await cursor.to_list(length=limit)
         return [Message.model_validate(_from_mongo_doc(doc)) for doc in docs]
+
+    async def delete_by_thread(self, thread_id: str) -> int:
+        """Delete all persisted messages belonging to one thread."""
+        result = await self._collection.delete_many({"thread_id": thread_id})
+        return result.deleted_count

@@ -24,6 +24,8 @@ def test_api_client_success_endpoints() -> None:
             return httpx.Response(200, json=[{"id": "t1", "title": "New thread"}])
         if request.url.path == "/threads/t1" and request.method == "GET":
             return httpx.Response(200, json={"id": "t1", "messages": []})
+        if request.url.path == "/threads/t1" and request.method == "DELETE":
+            return httpx.Response(204)
         if request.url.path == "/threads/t1" and request.method == "PATCH":
             return httpx.Response(200, json={"id": "t1", "agent": "fake", "workspace": "."})
         if request.url.path == "/threads/t1/messages":
@@ -64,6 +66,7 @@ def test_api_client_success_endpoints() -> None:
     assert client.create_thread()["id"] == "t1"
     assert len(client.list_threads()) == 1
     assert client.get_thread("t1")["id"] == "t1"
+    client.delete_thread("t1")
     assert client.get_model_options("t1")[1]["value"] == "fake/fast"
     assert client.update_thread("t1", agent="fake")["agent"] == "fake"
     assert client.send_message("t1", "hello")["run_id"] == "r1"

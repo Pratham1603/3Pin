@@ -54,6 +54,7 @@ class _FakeApiClient:
         self.sent_messages: list[tuple[str, str]] = []
         self.approval_decisions: list[tuple[str, str, str]] = []
         self.new_conversation_calls: list[str] = []
+        self.deleted_thread_ids: list[str] = []
         self.pending_event_mode = "default"
 
     def set_api_token(self, token: str | None) -> None:
@@ -106,6 +107,10 @@ class _FakeApiClient:
             if v is not None:
                 self.threads[thread_id][k] = v
         return self.threads[thread_id]
+
+    def delete_thread(self, thread_id: str) -> None:
+        self.deleted_thread_ids.append(thread_id)
+        self.threads.pop(thread_id, None)
 
     def send_message(self, thread_id: str, content: str) -> dict[str, Any]:
         self.sent_messages.append((thread_id, content))
@@ -221,7 +226,7 @@ def test_streamlit_app_loads_and_shows_sidebar_tabs_and_changes() -> None:
     assert any(btn.label == "Refresh" for btn in at.button)
     assert len(at.sidebar.button) >= 2  # "+ New thread" + "t1"
     assert len(at.sidebar.selectbox) == 2
-    assert len(at.sidebar.text_input) == 1
+    assert len(at.sidebar.text_input) == 2
     assert len(at.chat_input) == 1
 
 
@@ -262,6 +267,30 @@ def test_streamlit_app_model_picker_saves_thread_setting() -> None:
     model_picker.set_value("fake/fast").run()
 
     assert fake_client.threads["t1"]["settings"]["model"] == "fake/fast"
+
+
+def test_streamlit_app_confirms_before_deleting_thread() -> None:
+    """The sidebar asks for confirmation before deleting a thread."""
+    fake_client = _FakeApiClient()
+    at = AppTest.from_file(APP_PATH)
+    at.session_state["api_client"] = fake_client
+    at.run()
+    actions = next(exp for exp in at.sidebar.expander if exp.label == "Thread actions")
+    next(item for item in actions.text_input if item.label == "Thread name").set_value(
+        "Renamed thread"
+    ).run()
+    actions = next(exp for exp in at.sidebar.expander if exp.label == "Thread actions")
+    next(button for button in actions.button if button.label == "Save name").click().run()
+    assert fake_client.threads["t1"]["title"] == "Renamed thread"
+    actions = next(exp for exp in at.sidebar.expander if exp.label == "Thread actions")
+
+    next(button for button in actions.button if button.label == "Delete thread").click().run()
+    assert not fake_client.deleted_thread_ids
+    actions = next(exp for exp in at.sidebar.expander if exp.label == "Thread actions")
+    assert any(button.label == "Confirm delete" for button in actions.button)
+
+    next(button for button in actions.button if button.label == "Confirm delete").click().run()
+    assert fake_client.deleted_thread_ids == ["t1"]
 
 
 def test_streamlit_app_creates_thread_and_submits_message() -> None:

@@ -106,6 +106,9 @@ class ThreePinClient:
                 status_code=response.status_code,
             )
 
+        if response.status_code == 204:
+            return None
+
         return response.json()
 
     def health(self) -> dict[str, Any]:
@@ -164,6 +167,10 @@ class ThreePinClient:
         if settings is not None:
             body["settings"] = settings
         return dict(self._request("PATCH", f"/threads/{thread_id}", json_body=body))
+
+    def delete_thread(self, thread_id: str) -> None:
+        """Delete a thread and its associated messages and event stream."""
+        self._request("DELETE", f"/threads/{thread_id}")
 
     def send_message(self, thread_id: str, content: str) -> dict[str, Any]:
         """Save a user message and start an agent run via POST /threads/{id}/messages."""

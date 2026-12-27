@@ -197,6 +197,62 @@ def render_sidebar(
                     st.rerun()
                 except ApiClientError as exc:
                     st.session_state.ui_error = exc.message
+            with st.expander("Thread actions", expanded=False):
+                title_key = f"thread_title_{tid}"
+                if title_key not in st.session_state:
+                    st.session_state[title_key] = active_thread.get("title", "New thread")
+                st.text_input("Thread name", key=title_key, disabled=is_running)
+                if st.button(
+                    "Save name",
+                    key=f"save_thread_name_{tid}",
+                    disabled=is_running,
+                    use_container_width=True,
+                ):
+                    try:
+                        client.update_thread(tid, title=st.session_state[title_key].strip())
+                        st.session_state.ui_error = None
+                        st.rerun()
+                    except ApiClientError as exc:
+                        st.session_state.ui_error = exc.message
+
+                confirm_key = f"confirm_delete_thread_{tid}"
+                if not st.session_state.get(confirm_key, False):
+                    if st.button(
+                        "Delete thread",
+                        key=f"delete_thread_{tid}",
+                        disabled=is_running,
+                        use_container_width=True,
+                    ):
+                        st.session_state[confirm_key] = True
+                        st.rerun()
+                else:
+                    st.warning("Delete this thread and all its messages?")
+                    confirm_col, cancel_col = st.columns(2)
+                    with confirm_col:
+                        if st.button(
+                            "Confirm delete",
+                            key=f"confirm_delete_thread_button_{tid}",
+                            type="primary",
+                            use_container_width=True,
+                        ):
+                            try:
+                                client.delete_thread(tid)
+                                st.session_state.pop(confirm_key, None)
+                                st.session_state.pop(title_key, None)
+                                st.session_state.selected_thread_id = None
+                                st.session_state.ui_error = None
+                                reset_stream_state()
+                                st.rerun()
+                            except ApiClientError as exc:
+                                st.session_state.ui_error = exc.message
+                    with cancel_col:
+                        if st.button(
+                            "Cancel",
+                            key=f"cancel_delete_thread_{tid}",
+                            use_container_width=True,
+                        ):
+                            st.session_state.pop(confirm_key, None)
+                            st.rerun()
         else:
             st.session_state.default_agent = st.selectbox(
                 "Agent",

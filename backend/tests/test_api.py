@@ -15,9 +15,15 @@ from backend.app.agents import (
     FakeAdapter,
 )
 from backend.app.config import Settings
+from backend.app.db.redis_client import thread_stream_key
 from backend.app.db.repositories import ThreadRepository
 from backend.app.main import create_app
-from backend.app.models import PendingApproval, Thread, ThreadStatus
+from backend.app.models import Message, MessageRole, PendingApproval, Thread, ThreadStatus
+
+
+class _DeleteResult:
+    def __init__(self, deleted_count: int) -> None:
+        self.deleted_count = deleted_count
 
 
 class _InMemoryCursor:
@@ -57,6 +63,23 @@ class _InMemoryCollection:
             if all(doc.get(k) == v for k, v in query.items()):
                 return deepcopy(doc)
         return None
+
+    async def delete_one(self, query: dict[str, Any]) -> _DeleteResult:
+        for doc_id, doc in list(self.docs.items()):
+            if all(doc.get(key) == value for key, value in query.items()):
+                del self.docs[doc_id]
+                return _DeleteResult(1)
+        return _DeleteResult(0)
+
+    async def delete_many(self, query: dict[str, Any]) -> _DeleteResult:
+        matched = [
+            doc_id
+            for doc_id, doc in self.docs.items()
+            if all(doc.get(key) == value for key, value in query.items())
+        ]
+        for doc_id in matched:
+            del self.docs[doc_id]
+        return _DeleteResult(len(matched))
 
     def find(self, query: dict[str, Any] | None = None) -> _InMemoryCursor:
         query = query or {}
@@ -112,6 +135,9 @@ class _InMemoryRedisStreams:
         if maxlen is not None and len(items) > maxlen:
             self._streams[name] = items[-maxlen:]
         return stream_id
+
+    async def delete(self, name: str) -> int:
+        return int(self._streams.pop(name, None) is not None)
 
     @staticmethod
     def _parse_id(stream_id: str) -> tuple[int, int]:
@@ -323,6 +349,47 @@ async def test_list_agents_and_thread_crud_validation(tmp_path: Path) -> None:
         assert (
             await client.patch("/threads/missing", json={"title": "Nope"})
         ).status_code == 404
+
+
+async def test_delete_thread_removes_messages_and_event_stream(tmp_path: Path) -> None:
+    """Delete removes an idle thread and its associated data, but refuses active runs."""
+    app = _build_test_app(tmp_path)
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client,
+    ):
+        created = await client.post(
+            "/threads",
+            json={"title": "Delete me", "agent": "fake", "workspace": str(tmp_path)},
+        )
+        thread_id = created.json()["id"]
+        await app.state.message_repo.append(
+            Message(
+                thread_id=thread_id,
+                role=MessageRole.USER,
+                content="hello",
+            )
+        )
+        stream_key = thread_stream_key(thread_id)
+        await app.state.redis_client.xadd(stream_key, {"payload": "event"})
+
+        deleted = await client.delete(f"/threads/{thread_id}")
+        assert deleted.status_code == 204
+        assert (await client.get(f"/threads/{thread_id}")).status_code == 404
+        assert await app.state.message_repo.list_by_thread(thread_id) == []
+        assert stream_key not in app.state.redis_client._streams
+
+        active = await client.post(
+            "/threads",
+            json={"title": "Active thread", "agent": "fake", "workspace": str(tmp_path)},
+        )
+        active_id = active.json()["id"]
+        await app.state.thread_repo.update(active_id, status=ThreadStatus.RUNNING)
+        refused = await client.delete(f"/threads/{active_id}")
+        assert refused.status_code == 409
+        assert await app.state.thread_repo.get(active_id) is not None
 
 
 async def test_message_run_cursor_polling_conflict_and_stop(tmp_path: Path) -> None:
