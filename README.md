@@ -76,7 +76,7 @@ No Docker, MongoDB, or Redis services are needed. 3PIN stores local data in SQLi
 | `APP_NAME` | `3PIN` | FastAPI application title. |
 | `HOST` | `127.0.0.1` | Bind address for the FastAPI server. |
 | `PORT` | `8000` | Port for the FastAPI server. |
-| `THREE_PIN_DATA_DIR` | `%APPDATA%\3PIN` on Windows, `~/.local/share/3pin` elsewhere | SQLite data directory (override with this environment variable; the database file is `3pin.sqlite3`). |
+| `THREE_PIN_DATA_DIR` | `%APPDATA%\3PIN` on Windows, `~/.local/share/3pin` elsewhere | Local data directory (override with this environment variable; contains `3pin.sqlite3`, `config.json`, and `logs/`). |
 | `ALLOWED_WORKSPACE_ROOTS` | `.` | Comma-separated or JSON list of allowed root directories for thread workspaces and git diffs. |
 | `WORKTREE_ROOT` | *(empty / off)* | Optional managed folder for isolated per-thread Git worktrees. It must be outside project repositories and inside an `ALLOWED_WORKSPACE_ROOTS` entry. |
 | `API_TOKEN` | *(empty / off)* | Optional single bearer token (`Authorization: Bearer <token>`). Off by default for local use. Leave `/health` open. |
@@ -86,6 +86,26 @@ No Docker, MongoDB, or Redis services are needed. 3PIN stores local data in SQLi
 ---
 
 ## Run the App
+
+### One-command launch (recommended)
+
+After `uv sync`, start both servers with:
+
+```bash
+uv run 3pin
+```
+
+`python -m backend` is also supported (for example, `uv run python -m backend`).
+
+- Starts the FastAPI backend and Streamlit UI on free `127.0.0.1` ports, waits for `/health`, and opens the UI in your browser.
+- Creates a random API token for each launch and passes it to the child processes through environment variables (never command-line arguments). The UI uses it automatically.
+- Writes rotating logs to `<data-dir>/logs/` (`launcher.log`, `backend.log`, `streamlit.log`).
+- Supports `--data-dir <path>`, `--port <port>` (backend port; fails clearly if busy), and `--no-browser`.
+- Shuts both child processes down cleanly on Ctrl+C, including on Windows.
+
+On the first launch, the UI shows a **first-run setup** screen. No workspace folders are selected by default. Choose one or more existing local folders (broad choices such as a drive root, home folder, `.`, or the 3PIN project require explicit confirmation), and see the same agent readiness checks as the Setup tab. The choices are saved to `<data-dir>/config.json` inside the local data directory, never in the repository. `GET /config` and `PUT /config` expose this setup state and follow the same optional bearer-token protection as other API endpoints.
+
+### Manual launch
 
 1. **Terminal 1 — Start the FastAPI backend:**
    ```bash
@@ -191,6 +211,7 @@ Test coverage across the codebase:
 - **Adapters & Fixture Replays:** [test_fake_adapter.py](backend/tests/test_fake_adapter.py), [test_acp_adapter.py](backend/tests/test_acp_adapter.py) (replaying real OpenCode captures for text, read-only tools, edits, and `session/request_permission` approve/reject, plus `fake_acp_agent.py` subprocess tests for streaming, stop, crash, timeout, and sequential approvals)
 - **Runner & Git Diff:** [test_runner.py](backend/tests/test_runner.py), [test_runner_integration.py](backend/tests/test_runner_integration.py), [test_git_service.py](backend/tests/test_git_service.py)
 - **REST API & Streamlit UI:** [test_api.py](backend/tests/test_api.py), [test_api_integration.py](backend/tests/test_api_integration.py), [test_api_client.py](backend/tests/test_api_client.py), [test_ui_app.py](backend/tests/test_ui_app.py)
+- **Launcher & First-run Config:** [test_launcher.py](backend/tests/test_launcher.py), [test_config_store.py](backend/tests/test_config_store.py)
 
 ---
 

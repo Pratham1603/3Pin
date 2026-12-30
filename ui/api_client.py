@@ -115,6 +115,30 @@ class ThreePinClient:
         """Check backend health status."""
         return dict(self._request("GET", "/health"))
 
+    def get_config(self) -> dict[str, Any]:
+        """Fetch local setup state and allowed folders from GET /config."""
+        return dict(self._request("GET", "/config"))
+
+    def save_config(
+        self,
+        allowed_workspace_roots: list[str],
+        *,
+        worktree_root: str | None = None,
+        confirm_broad_roots: bool = False,
+    ) -> dict[str, Any]:
+        """Persist allowed folders in the data directory via PUT /config."""
+        return dict(
+            self._request(
+                "PUT",
+                "/config",
+                json_body={
+                    "allowed_workspace_roots": allowed_workspace_roots,
+                    "worktree_root": worktree_root,
+                    "confirm_broad_roots": confirm_broad_roots,
+                },
+            )
+        )
+
     def list_agents(self) -> list[dict[str, Any]]:
         """Fetch available agents and their capabilities from GET /agents."""
         return list(self._request("GET", "/agents"))

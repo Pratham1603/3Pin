@@ -87,3 +87,20 @@ class ApprovalDecisionRequest(BaseModel):
 
     request_id: str = Field(min_length=1)
     decision: Literal["approve", "decline"]
+
+
+class ConfigResponse(BaseModel):
+    """Current local setup state and allowed-folder warnings."""
+
+    configured: bool
+    allowed_workspace_roots: list[str] = Field(default_factory=list)
+    worktree_root: str | None = None
+    broad_root_warnings: list[str] = Field(default_factory=list)
+
+
+class UpdateConfigRequest(BaseModel):
+    """Request payload to persist allowed folders from the first-run wizard."""
+
+    allowed_workspace_roots: list[str] = Field(default_factory=list)
+    worktree_root: str | None = None
+    confirm_broad_roots: bool = False

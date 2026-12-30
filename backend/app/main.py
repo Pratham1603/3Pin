@@ -9,11 +9,13 @@ from fastapi.responses import JSONResponse
 from backend.app.agents import AgentRegistry, create_default_registry
 from backend.app.api.agents import router as agents_router
 from backend.app.api.auth import require_api_token
+from backend.app.api.config import router as config_router
 from backend.app.api.diff import router as diff_router
 from backend.app.api.events import router as events_router
 from backend.app.api.health import router as health_router
 from backend.app.api.threads import router as threads_router
 from backend.app.config import Settings, get_settings
+from backend.app.config_store import find_broad_workspace_roots
 from backend.app.db.repositories import MessageRepository, ThreadRepository
 from backend.app.db.sqlite import SQLiteDatabase, SQLiteEventStore
 from backend.app.services import AgentRunner
@@ -23,18 +25,7 @@ logger = logging.getLogger(__name__)
 
 def _warn_if_workspace_roots_include_project(settings: Settings) -> None:
     """Warn when configured agent roots are broad or include the 3PIN project."""
-    project_root = Path(__file__).resolve().parents[2]
-    home_root = Path.home().resolve()
-    broad_roots: list[Path] = []
-    for root in settings.allowed_workspace_roots:
-        resolved = Path(root).expanduser().resolve()
-        if (
-            root.strip() == "."
-            or resolved == Path(resolved.anchor)
-            or project_root.is_relative_to(resolved)
-            or resolved == home_root
-        ):
-            broad_roots.append(resolved)
+    broad_roots = find_broad_workspace_roots(settings.allowed_workspace_roots)
     if broad_roots:
         logger.warning(
             "ALLOWED_WORKSPACE_ROOTS includes broad or project-wide folder(s) (%s)",
@@ -110,6 +101,7 @@ def create_app(
     app.include_router(health_router)
     auth_deps = [Depends(require_api_token)]
     app.include_router(agents_router, dependencies=auth_deps)
+    app.include_router(config_router, dependencies=auth_deps)
     app.include_router(threads_router, dependencies=auth_deps)
     app.include_router(events_router, dependencies=auth_deps)
     app.include_router(diff_router, dependencies=auth_deps)

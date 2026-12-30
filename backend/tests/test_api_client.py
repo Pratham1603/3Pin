@@ -16,6 +16,26 @@ def test_api_client_success_endpoints() -> None:
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen.append((request.method, request.url.path, request.url.query.decode()))
+        if request.url.path == "/config" and request.method == "GET":
+            return httpx.Response(
+                200,
+                json={
+                    "configured": True,
+                    "allowed_workspace_roots": ["."],
+                    "worktree_root": None,
+                    "broad_root_warnings": [],
+                },
+            )
+        if request.url.path == "/config" and request.method == "PUT":
+            return httpx.Response(
+                200,
+                json={
+                    "configured": True,
+                    "allowed_workspace_roots": ["C:\\sandbox"],
+                    "worktree_root": None,
+                    "broad_root_warnings": [],
+                },
+            )
         if request.url.path == "/agents":
             return httpx.Response(200, json=[{"name": "fake", "display_name": "Fake Agent"}])
         if request.url.path == "/agents/status":
@@ -67,6 +87,10 @@ def test_api_client_success_endpoints() -> None:
         return httpx.Response(404, json={"detail": "Not found"})
 
     client = _make_client(handler)
+    assert client.get_config()["configured"] is True
+    assert client.save_config(["."], confirm_broad_roots=True)[
+        "allowed_workspace_roots"
+    ] == ["C:\\sandbox"]
     assert client.list_agents()[0]["name"] == "fake"
     assert client.agent_status()[0]["works"] == "not_tested"
     assert client.create_thread()["id"] == "t1"
@@ -89,6 +113,8 @@ def test_api_client_success_endpoints() -> None:
     assert ("GET", "/threads/t1/events", "limit=200&after=e1%3A9") in seen
     assert ("GET", "/threads", "limit=20") in seen
     assert ("GET", "/agents/status", "") in seen
+    assert ("GET", "/config", "") in seen
+    assert ("PUT", "/config", "") in seen
 
 
 @pytest.mark.parametrize(

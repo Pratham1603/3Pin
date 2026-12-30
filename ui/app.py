@@ -13,6 +13,7 @@ from ui.components.changes_view import render_changes_tab  # noqa: E402
 from ui.components.chat_view import render_chat_tab, render_status_pill  # noqa: E402
 from ui.components.sidebar import render_sidebar, reset_stream_state  # noqa: E402
 from ui.components.setup_view import render_setup_tab  # noqa: E402
+from ui.components.wizard_view import render_first_run_wizard  # noqa: E402
 
 
 def get_api_client() -> ThreePinClient:
@@ -35,6 +36,10 @@ def main() -> None:
     client = get_api_client()
 
     try:
+        config = client.get_config()
+        if not config.get("configured", True):
+            render_first_run_wizard(client, config)
+            return
         agents = client.list_agents()
         threads = client.list_threads(limit=100)
     except ApiClientError as exc:
@@ -47,6 +52,11 @@ def main() -> None:
         elif st.button("Retry"):
             st.rerun()
         return
+
+    if "default_workspace" not in st.session_state:
+        allowed_roots = config.get("allowed_workspace_roots") or []
+        if allowed_roots:
+            st.session_state.default_workspace = allowed_roots[0]
 
     selected_id = st.session_state.get("selected_thread_id")
     thread_ids = [t["id"] for t in threads]

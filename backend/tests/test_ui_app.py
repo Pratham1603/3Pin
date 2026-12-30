@@ -40,10 +40,16 @@ class _FakeApiClient:
         fail_on_load: bool = False,
         fail_status_code: int | None = None,
         is_git_repo: bool = True,
+        configured: bool = True,
+        broad_root_warning_roots: set[str] | None = None,
     ) -> None:
         self.fail_on_load = fail_on_load
         self.fail_status_code = fail_status_code
         self.is_git_repo = is_git_repo
+        self.configured = configured
+        self.config_roots = ["."] if configured else []
+        self.broad_root_warning_roots = broad_root_warning_roots or set()
+        self.saved_config_calls: list[tuple[list[str], bool]] = []
         self.api_token: str | None = None
         self.agents: list[dict[str, Any]] = [
             {
@@ -86,7 +92,7 @@ class _FakeApiClient:
         if self.api_token == "valid-token":
             self.fail_on_load = False
 
-    def list_agents(self) -> list[dict[str, Any]]:
+    def _ensure_available(self) -> None:
         if self.fail_on_load:
             if self.fail_status_code == 401:
                 raise ApiClientError(
@@ -94,6 +100,44 @@ class _FakeApiClient:
                     status_code=401,
                 )
             raise ApiClientError("Cannot reach 3PIN backend at http://127.0.0.1:8000.")
+
+    def get_config(self) -> dict[str, Any]:
+        self._ensure_available()
+        return {
+            "configured": self.configured,
+            "allowed_workspace_roots": list(self.config_roots),
+            "worktree_root": None,
+            "broad_root_warnings": [],
+        }
+
+    def save_config(
+        self,
+        allowed_workspace_roots: list[str],
+        *,
+        worktree_root: str | None = None,
+        confirm_broad_roots: bool = False,
+    ) -> dict[str, Any]:
+        self._ensure_available()
+        self.saved_config_calls.append((list(allowed_workspace_roots), confirm_broad_roots))
+        has_broad = any(
+            root in self.broad_root_warning_roots for root in allowed_workspace_roots
+        )
+        if has_broad and not confirm_broad_roots:
+            raise ApiClientError(
+                "Selected folder(s) are broad. Confirm that you want to use these broad folders.",
+                status_code=409,
+            )
+        self.config_roots = list(allowed_workspace_roots)
+        self.configured = True
+        return {
+            "configured": True,
+            "allowed_workspace_roots": list(self.config_roots),
+            "worktree_root": worktree_root,
+            "broad_root_warnings": ["broad folder warning"] if has_broad else [],
+        }
+
+    def list_agents(self) -> list[dict[str, Any]]:
+        self._ensure_available()
         return self.agents
 
     def agent_status(self) -> list[dict[str, Any]]:
@@ -276,6 +320,66 @@ class _FakeApiClient:
             "untracked_skipped": {},
             "truncated": False,
         }
+
+
+def test_streamlit_app_shows_first_run_wizard_without_default_folders() -> None:
+    """First-run setup starts with no folders and reuses Phase 6 agent checks."""
+    fake_client = _FakeApiClient(configured=False)
+    fake_client.threads.clear()
+    at = AppTest.from_file(APP_PATH)
+    at.session_state["api_client"] = fake_client
+
+    at.run()
+
+    assert not at.exception
+    assert any("First-run setup" in subheader.value for subheader in at.subheader)
+    folders = next(
+        item for item in at.text_area if item.label == "Allowed folders (one per line)"
+    )
+    assert folders.value == ""
+    assert fake_client.agent_status_calls == 1
+    assert any("Agent readiness" in subheader.value for subheader in at.subheader)
+
+    folders.set_value("")
+    save_button = next(btn for btn in at.button if btn.label == "Save folders")
+    save_button.click().run()
+    assert any("Choose at least one allowed folder." in err.value for err in at.error)
+
+
+def test_streamlit_app_first_run_wizard_warns_and_saves_broad_folders(
+    tmp_path: Path,
+) -> None:
+    """Wizard warns on broad folders, requires confirmation, and saves to data dir."""
+    sandbox = tmp_path / "sandbox"
+    sandbox.mkdir()
+    fake_client = _FakeApiClient(
+        configured=False, broad_root_warning_roots={str(sandbox)}
+    )
+    fake_client.threads.clear()
+    at = AppTest.from_file(APP_PATH)
+    at.session_state["api_client"] = fake_client
+    at.run()
+
+    folders = next(
+        item for item in at.text_area if item.label == "Allowed folders (one per line)"
+    )
+    folders.set_value(str(sandbox))
+    next(btn for btn in at.button if btn.label == "Save folders").click().run()
+
+    assert not at.exception
+    assert fake_client.saved_config_calls == [([str(sandbox)], False)]
+    assert any("Selected folder(s) are broad" in warning.value for warning in at.warning)
+    assert not fake_client.configured
+
+    next(
+        btn for btn in at.button if btn.label == "Save broad folders anyway"
+    ).click().run()
+
+    assert not at.exception
+    assert fake_client.saved_config_calls[-1] == ([str(sandbox)], True)
+    assert fake_client.configured is True
+    assert fake_client.config_roots == [str(sandbox)]
+    assert at.session_state["default_workspace"] == str(sandbox)
 
 
 def test_streamlit_app_loads_and_shows_sidebar_tabs_and_changes() -> None:
