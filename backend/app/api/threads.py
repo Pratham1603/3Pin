@@ -14,7 +14,6 @@ from backend.app.api.schemas import (
     UpdateThreadRequest,
 )
 from backend.app.config import Settings
-from backend.app.db.redis_client import thread_stream_key
 from backend.app.db.repositories import MessageRepository, ThreadRepository
 from backend.app.models import Message, MessageRole, Thread, ThreadStatus
 from backend.app.services import (
@@ -277,8 +276,7 @@ async def delete_thread(thread_id: str, request: Request) -> Response:
                 status_code=status.HTTP_409_CONFLICT, detail=str(exc)
             ) from exc
 
-    redis_client = request.app.state.redis_client
-    await redis_client.delete(thread_stream_key(thread_id))
+    await request.app.state.event_store.delete_thread(thread_id)
     await message_repo.delete_by_thread(thread_id)
     if not await thread_repo.delete(thread_id):
         raise HTTPException(

@@ -70,7 +70,7 @@ class ThreePinClient:
         if code == 422:
             return detail or "Invalid agent or workspace path."
         if code == 503:
-            return detail or "Backend dependency (MongoDB, Redis, or Git) is unavailable."
+            return detail or "Backend storage or Git is unavailable."
         return detail or f"Server returned HTTP {code}."
 
     def _request(
@@ -193,7 +193,7 @@ class ThreePinClient:
         after: str | None = None,
         limit: int = 200,
     ) -> dict[str, Any]:
-        """Poll live events after the given Redis Stream cursor."""
+        """Poll live events after the given opaque event cursor."""
         params: dict[str, Any] = {"limit": limit}
         if after is not None:
             params["after"] = after

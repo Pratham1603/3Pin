@@ -6,11 +6,13 @@
 
 # 3PIN
 
+[![CI](https://github.com/Pratham1603/3Pin/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Pratham1603/3Pin/actions/workflows/ci.yml)
+
 A local-first web UI and FastAPI control plane for driving multiple coding-agent CLIs from a single interface using the **Agent Client Protocol (ACP)**. 3PIN does not resell tokens or call model APIs itself—it spawns locally installed, already signed-in agent CLIs via `stdio` subprocesses.
 
 > **Safety Warning:** Coding agents can read files, edit files, and run shell commands inside the thread's project folder.
 > - OpenCode is launched with per-process `OPENCODE_PERMISSION={"edit":"ask","bash":"ask"}` (without modifying your global OpenCode config), so file edits and shell commands require an explicit **Approve** (`once`) or **Decline** (`reject`) click in the UI (never "always allow", and unanswered requests time out and decline after 120 seconds).
-> - Even with approvals enabled, always use **throwaway or version-controlled repos**, keep `ALLOWED_WORKSPACE_ROOTS` in `.env` as short and specific as possible (for example, `C:\Users\Pratham\agenthub-sandbox`), and bind the backend to `127.0.0.1`.
+> - Even with approvals enabled, always use **throwaway or version-controlled repos**, keep `ALLOWED_WORKSPACE_ROOTS` in `.env` as short and specific as possible (for example, `<WORKSPACE>`), and bind the backend to `127.0.0.1`.
 > - The backend logs a startup warning if an allowed root is `.` or the 3PIN project folder. This warning does not change workspace validation or prevent startup.
 > - While a run is active, the Chat tab shows a **Stop** button and a “Stuck? Stop and retry” hint.
 
@@ -23,8 +25,8 @@ Streamlit UI (ui/app.py)
    │  REST + 1s st.fragment cursor polling (after=<last_id>)
    ▼
 FastAPI Backend (backend/app/main.py)  [optional Bearer auth via API_TOKEN]
-   ├── MongoDB (PyMongo AsyncMongoClient)  ──► threads, messages, pending approvals
-   ├── Redis Streams                       ──► live AgentEvent stream (thread:{id}:events)
+   ├── SQLite (WAL, sqlite3 via asyncio.to_thread) ──► threads, messages, bounded events
+   │      └── data dir: %APPDATA%\3PIN (Windows) or ~/.local/share/3pin (override THREE_PIN_DATA_DIR)
    ├── AgentRunner                         ──► 1 task/thread, chunk batching, stop/timeout
    ├── GitService                          ──► read-only git diff & untracked files
    └── AgentAdapter / AcpAdapter           ──► subprocesses (shell=False) in workspace
@@ -37,7 +39,6 @@ FastAPI Backend (backend/app/main.py)  [optional Bearer auth via API_TOKEN]
 - Python 3.11+
 - [`uv`](https://docs.astral.sh/uv/)
 - Git
-- Docker & Docker Compose (for MongoDB and Redis)
 - At least one ACP-compatible coding CLI installed and signed in (for example, OpenCode `1.19.6`), or use the built-in `FakeAgent` for local development.
 
 ---
@@ -52,10 +53,19 @@ FastAPI Backend (backend/app/main.py)  [optional Bearer auth via API_TOKEN]
    ```bash
    uv sync
    ```
-3. Start MongoDB and Redis (bound strictly to `127.0.0.1`):
-   ```bash
-   docker compose up -d
-   ```
+
+No Docker, MongoDB, or Redis services are needed. 3PIN stores local data in SQLite (WAL mode) in the app data directory; set `THREE_PIN_DATA_DIR` to override it.
+
+### Storage and optional MongoDB import
+
+- Threads, messages, and live events live in `3pin.sqlite3`. Each thread keeps the latest 5,000 events; the event cursor is an opaque string (`e1:<seq>`) used with `after=`.
+- `GET /health` reports storage status: `{"status":"ok","storage":"ok","storage_backend":"sqlite"}` (or HTTP 503 with `degraded`/`error` when the database cannot answer).
+- If you used an older MongoDB-backed version, copy only threads and messages (not Redis event history) once with:
+  ```bash
+  uv sync --extra migration
+  uv run python scripts/migrate_mongo_to_sqlite.py --help
+  ```
+  The importer reads MongoDB only, is idempotent for existing IDs, and never migrates Redis events.
 
 ---
 
@@ -66,9 +76,7 @@ FastAPI Backend (backend/app/main.py)  [optional Bearer auth via API_TOKEN]
 | `APP_NAME` | `3PIN` | FastAPI application title. |
 | `HOST` | `127.0.0.1` | Bind address for the FastAPI server. |
 | `PORT` | `8000` | Port for the FastAPI server. |
-| `MONGO_URI` | `mongodb://127.0.0.1:27017` | MongoDB connection URI. |
-| `MONGO_DB` | `3pin` | MongoDB database name. |
-| `REDIS_URL` | `redis://127.0.0.1:6379/0` | Redis connection URL for live event streams. |
+| `THREE_PIN_DATA_DIR` | `%APPDATA%\3PIN` on Windows, `~/.local/share/3pin` elsewhere | SQLite data directory (override with this environment variable; the database file is `3pin.sqlite3`). |
 | `ALLOWED_WORKSPACE_ROOTS` | `.` | Comma-separated or JSON list of allowed root directories for thread workspaces and git diffs. |
 | `WORKTREE_ROOT` | *(empty / off)* | Optional managed folder for isolated per-thread Git worktrees. It must be outside project repositories and inside an `ALLOWED_WORKSPACE_ROOTS` entry. |
 | `API_TOKEN` | *(empty / off)* | Optional single bearer token (`Authorization: Bearer <token>`). Off by default for local use. Leave `/health` open. |
@@ -106,12 +114,12 @@ FastAPI Backend (backend/app/main.py)  [optional Bearer auth via API_TOKEN]
    opencode acp --help
    ```
    *(Sign in from your own terminal with `opencode auth login` if you have not already.)*
-2. Add your sandbox folder to `ALLOWED_WORKSPACE_ROOTS` in `.env` (for example, `ALLOWED_WORKSPACE_ROOTS=.,C:\Users\Pratham\agenthub-sandbox`).
+2. Add your sandbox folder to `ALLOWED_WORKSPACE_ROOTS` in `.env` (for example, `ALLOWED_WORKSPACE_ROOTS=<WORKSPACE>`).
 3. **Permissions (Approvals):** 3PIN configures OpenCode per-process with `OPENCODE_PERMISSION={"edit":"ask","bash":"ask"}`, leaving your global `~/.config/opencode/` untouched. Every `edit` or `bash` call prompts an interactive **Approve** (`once`) / **Decline** (`reject`) card in the Chat tab (with a 120-second default timeout that auto-declines).
 4. Follow-up messages in a thread resume the same OpenCode session when supported. Use **New conversation** in the sidebar to clear that session context while keeping the visible message history.
 5. The **Model** dropdown loads the model choices advertised by OpenCode for the thread workspace. Your choice is saved per thread and applied with ACP `session/set_config_option` before each prompt; choose **Agent default** to return to OpenCode's default.
 
-Use the sidebar to search the latest 100 threads, rename the selected thread, or delete it after confirming. Deleting a thread also removes its saved messages and live event stream; a running thread must be stopped first. Chat messages support Markdown, and live context usage is shown as a status caption when the agent reports it.
+Use the sidebar to search the latest 100 threads, rename the selected thread, or delete it after confirming. Deleting a thread also removes its saved messages and stored events; a running thread must be stopped first. Chat messages support Markdown, and live context usage is shown as a status caption when the agent reports it.
 
 The **Changes** tab shows tracked diffs and previews untracked UTF-8 text files up to 100 KB each; binary, non-UTF-8, unsafe, and oversized files are listed without a content preview. Edit approval cards show the diff supplied by the agent when present, and explain when the request has no preview content. Approval choices remain **Approve once** or **Decline**.
 
@@ -122,8 +130,8 @@ The **Setup** tab checks each registered CLI with its `--version` command and a 
 Set `WORKTREE_ROOT` to a dedicated folder and include that folder in `ALLOWED_WORKSPACE_ROOTS` to enable isolated Git workspaces. For example:
 
 ```dotenv
-ALLOWED_WORKSPACE_ROOTS=C:\Users\Pratham\agenthub-sandbox,C:\Users\Pratham\3pin-worktrees
-WORKTREE_ROOT=C:\Users\Pratham\3pin-worktrees
+ALLOWED_WORKSPACE_ROOTS=<WORKSPACE>,<WORKTREE_ROOT>
+WORKTREE_ROOT=<WORKTREE_ROOT>
 ```
 
 When a thread starts from a clean Git repository with a commit, 3PIN creates a `3pin/thread/<thread-id>` branch and a worktree at the configured root. The selected source folder stays pinned in the sidebar; the active worktree path and branch appear below it. The Changes tab compares the worktree with the commit the thread started from.
@@ -169,14 +177,16 @@ When a thread starts from a clean Git repository with a commit, 3PIN creates a `
 
 ## Tests
 
-Run the full test suite (unit tests + live MongoDB/Redis integration tests when Docker is up):
+Run the full test suite (unit + integration tests on temporary SQLite files; no Docker or external services needed):
 
 ```bash
 uv run pytest -v
 ```
 
+GitHub Actions runs the same suite on Ubuntu 24.04 for pushes to `main` and pull requests. Tests include a SQLite writer/poller concurrency test and an optional migration test that uses a fake source instead of a live MongoDB. Captured JSONL fixtures can be checked or anonymized with `python scripts/anonymize_fixtures.py` and `python scripts/anonymize_fixtures.py --write`.
+
 Test coverage across the codebase:
-- **Models & Repositories:** [test_models.py](backend/tests/test_models.py), [test_repositories.py](backend/tests/test_repositories.py)
+- **Models, Repositories & Storage:** [test_models.py](backend/tests/test_models.py), [test_repositories.py](backend/tests/test_repositories.py), [test_migration.py](backend/tests/test_migration.py)
 - **Health, Config & Auth:** [test_health.py](backend/tests/test_health.py), [test_auth.py](backend/tests/test_auth.py)
 - **Adapters & Fixture Replays:** [test_fake_adapter.py](backend/tests/test_fake_adapter.py), [test_acp_adapter.py](backend/tests/test_acp_adapter.py) (replaying real OpenCode captures for text, read-only tools, edits, and `session/request_permission` approve/reject, plus `fake_acp_agent.py` subprocess tests for streaming, stop, crash, timeout, and sequential approvals)
 - **Runner & Git Diff:** [test_runner.py](backend/tests/test_runner.py), [test_runner_integration.py](backend/tests/test_runner_integration.py), [test_git_service.py](backend/tests/test_git_service.py)
@@ -186,7 +196,7 @@ Test coverage across the codebase:
 
 ## Future Upgrades
 
-- **Approvals flow:** Interactive per-tool `Approve` (`once`) / `Decline` (`reject`) is live for OpenCode; future upgrades can add diff previews inside edit approval cards, session-scoped read-only allowlists, and `supports_approvals` support across additional CLIs.
+- **Approvals flow:** Interactive per-tool `Approve` (`once`) / `Decline` (`reject`) and captured edit previews are live for OpenCode; future upgrades can consider session-scoped read-only allowlists and `supports_approvals` support across additional CLIs.
 - **Docker per task:** Run each agent subprocess inside an ephemeral container with only the thread's workspace bind-mounted for stronger filesystem and network isolation.
 - **Mini agent:** Add a small built-in Python agent loop for lightweight local tasks when no external CLI is needed.
 - **More adapters:** Register Gemini CLI, Codex CLI, Claude Code, or other ACP-compliant CLIs once installed and inspected via `<cli> --help`.

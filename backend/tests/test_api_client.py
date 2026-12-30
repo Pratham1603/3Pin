@@ -36,7 +36,7 @@ def test_api_client_success_endpoints() -> None:
         if request.url.path == "/threads/t1/messages":
             return httpx.Response(202, json={"thread_id": "t1", "run_id": "r1"})
         if request.url.path == "/threads/t1/events":
-            return httpx.Response(200, json={"thread_id": "t1", "events": [], "last_id": "10-0"})
+            return httpx.Response(200, json={"thread_id": "t1", "events": [], "last_id": "e1:10"})
         if request.url.path == "/threads/t1/stop":
             return httpx.Response(200, json={"id": "t1", "status": "stopped"})
         if request.url.path == "/threads/t1/new-conversation":
@@ -76,8 +76,8 @@ def test_api_client_success_endpoints() -> None:
     assert client.get_model_options("t1")[1]["value"] == "fake/fast"
     assert client.update_thread("t1", agent="fake")["agent"] == "fake"
     assert client.send_message("t1", "hello")["run_id"] == "r1"
-    ev = client.get_events("t1", after="9-0")
-    assert ev["last_id"] == "10-0"
+    ev = client.get_events("t1", after="e1:9")
+    assert ev["last_id"] == "e1:10"
     assert client.stop_thread("t1")["status"] == "stopped"
     assert client.new_conversation("t1")["agent_session_id"] is None
     diff = client.get_diff("t1")
@@ -86,7 +86,7 @@ def test_api_client_success_endpoints() -> None:
     approved = client.submit_approval("t1", "req-1", "approve")
     assert approved["awaiting_approval"] is False
 
-    assert ("GET", "/threads/t1/events", "limit=200&after=9-0") in seen
+    assert ("GET", "/threads/t1/events", "limit=200&after=e1%3A9") in seen
     assert ("GET", "/threads", "limit=20") in seen
     assert ("GET", "/agents/status", "") in seen
 

@@ -2,7 +2,7 @@
 
 ## Project
 
-3PIN (AgentHub) is a local-first coding-agent control room. Keep the current architecture: Streamlit UI, FastAPI backend, Pydantic v2 models, MongoDB, Redis Streams, and subprocess-based agent adapters using ACP where supported. Do not rebuild or replace these layers.
+3PIN (AgentHub) is a local-first coding-agent control room. Keep the current architecture: Streamlit UI, FastAPI backend, Pydantic v2 models, local SQLite storage (standard-library `sqlite3` via `asyncio.to_thread`, WAL mode), and subprocess-based agent adapters using ACP where supported. Do not rebuild or replace these layers.
 
 Main areas:
 
@@ -15,15 +15,14 @@ Main areas:
 
 ## Run locally
 
-1. Copy `.env.example` to `.env` and set `ALLOWED_WORKSPACE_ROOTS` to short, specific folders. Never point an agent at a personal or production repository for manual tests; use `C:\Users\Pratham\agenthub-sandbox`.
-2. Install dependencies with `uv sync`.
-3. Start MongoDB and Redis with `docker compose up -d`.
-4. In terminal 1, run `uv run uvicorn backend.app.main:app --host 127.0.0.1 --port 8000`.
-5. In terminal 2, run `uv run streamlit run ui/app.py`, then open `http://localhost:8501`.
+1. Copy `.env.example` to `.env` and set `ALLOWED_WORKSPACE_ROOTS` to short, specific folders. Never point an agent at a personal or production repository for manual tests; use a disposable folder such as `<WORKSPACE>`. Optionally set `THREE_PIN_DATA_DIR`; otherwise the SQLite file lives under the local app data folder (`%APPDATA%\3PIN` on Windows).
+2. Install dependencies with `uv sync`. No Docker, MongoDB, or Redis services are required.
+3. In terminal 1, run `uv run uvicorn backend.app.main:app --host 127.0.0.1 --port 8000`.
+4. In terminal 2, run `uv run streamlit run ui/app.py`, then open `http://localhost:8501`.
 
 ## Tests
 
-Run the full suite with `uv run pytest -v`. Keep it green at each commit. Tests use pytest and pytest-asyncio; live integration tests need the local MongoDB and Redis services from Docker Compose.
+Run the full suite with `uv run pytest -v`. Tests use pytest and pytest-asyncio and storage uses temporary SQLite files, so no external services are needed. GitHub Actions runs the suite on Ubuntu 24.04 for pushes to `main` and pull requests. Captured fixture paths should be anonymized with `scripts/anonymize_fixtures.py` before committing. The optional MongoDB importer is `scripts/migrate_mongo_to_sqlite.py` and needs the `migration` extra (`uv sync --extra migration`); it never migrates Redis events.
 
 ## Safety rules
 

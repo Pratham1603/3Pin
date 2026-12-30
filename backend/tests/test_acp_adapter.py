@@ -65,13 +65,13 @@ def make_fake_acp_config(
 def test_build_agent_env_allowlist_strips_unrelated_secrets(monkeypatch: pytest.MonkeyPatch) -> None:
     """Verify build_agent_env passes only allowlisted vars plus config env."""
     monkeypatch.setenv("API_TOKEN", "should-not-leak")
-    monkeypatch.setenv("MONGO_URI", "mongodb://secret")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-unrelated-secret")
     monkeypatch.setenv("PATH", "/usr/bin")
     monkeypatch.setenv("TEMP", "/tmp")
 
     env = build_agent_env({"OPENCODE_PERMISSION": '{"edit":"ask","bash":"ask"}'})
     assert "API_TOKEN" not in env
-    assert "MONGO_URI" not in env
+    assert "OPENAI_API_KEY" not in env
     assert env["PATH"] == "/usr/bin"
     assert env["TEMP"] == "/tmp"
     assert env["OPENCODE_PERMISSION"] == '{"edit":"ask","bash":"ask"}'
@@ -92,7 +92,7 @@ def test_resolve_command_and_missing_binary() -> None:
 
 async def test_acp_adapter_streams_events_over_stdio_subprocess() -> None:
     """Verify AcpAdapter performs handshake, opens session, and maps streaming updates."""
-    adapter = AcpAdapter(make_fake_acp_config())
+    adapter = AcpAdapter(make_fake_acp_config(init_timeout=30.0))
     await adapter.start(
         "Summarize README [plan]",
         os.getcwd(),
@@ -512,7 +512,7 @@ def test_replay_opencode_edit_reject_fixture_preserves_preview_fields() -> None:
     assert permission["raw_details"]["content"] == [
         {
             "type": "diff",
-            "path": r"C:\Users\Pratham\agenthub-sandbox\phase5-edit-preview.txt",
+            "path": r"<WORKSPACE>\phase5-edit-preview.txt",
             "oldText": "",
             "newText": "Phase 5 edit preview test.",
         }

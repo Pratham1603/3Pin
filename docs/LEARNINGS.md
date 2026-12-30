@@ -55,3 +55,15 @@ Add a short entry at the end of each completed phase.
 - **What changed:** Added optional managed Git worktrees per thread, pinned source paths, base-commit diffs, dirty-worktree deletion protection, and sidebar indicators. Documented `WORKTREE_ROOT` setup and shared-folder fallback behavior.
 - **Bugs found:** Windows startup can take longer than the original approval test's 2.5-second poll window; increasing it to 5 seconds made the existing API test reliable in the full suite.
 - **What a learner should understand:** Worktrees isolate edits but do not eliminate the need to preserve user changes. Clean source state gives each thread a reproducible base; dirty output must stay available for review.
+
+## Phase 8 — Reconcile, stabilize, and CI
+
+- **What changed:** Broadened workspace warnings, raised test-only waits for slow Windows ACP startup, anonymized captured local paths with a reusable fixture script, and added a minimal Ubuntu CI workflow.
+- **Bugs found:** OpenCode's debug command failed before printing permission rules with `no such column: project_id`; no permission setting was changed. The Docker history shows `agenthub-*` names were replaced by `3pin-*` during the app rename.
+- **What a learner should understand:** Keep captured protocol behavior intact while replacing private filesystem roots. Test-only readiness waits can absorb slow process startup without changing the application's timeout behavior.
+
+## Phase 9 — Local-first SQLite storage
+
+- **What changed:** Replaced runtime MongoDB and Redis with a standard-library SQLite store (`backend/app/db/sqlite.py`, WAL mode) for threads, messages, and bounded per-thread events. Removed Mongo/Redis modules, environment settings, dependencies, and Docker Compose; added an optional read-only one-time Mongo importer (`scripts/migrate_mongo_to_sqlite.py`) that copies only threads and messages. `/health` now reports `storage`, `storage_backend`, and `status`. Tests run on temporary SQLite files, including a writer/poller concurrency test.
+- **Bugs found:** The existing Pydantic settings field needed `populate_by_name` so tests and callers can pass `data_dir` while `THREE_PIN_DATA_DIR` still works through its alias. Event retention needed to keep the newest 5,000 rows by sequence while leaving old cursors harmless. The old in-memory Mongo/Redis test doubles could not validate real SQLite locking or cursor behavior, so repository and API tests now exercise the actual database file.
+- **What a learner should understand:** WAL plus `BEGIN IMMEDIATE` lets a SQLite writer and a polling reader share one local file without losing events. Keeping the cursor as an opaque `e1:<seq>` string preserves the existing API/UI contract. SQLite does not need Docker, and migrating data is separate from the runtime dependency graph.

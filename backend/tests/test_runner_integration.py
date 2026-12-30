@@ -7,9 +7,8 @@ import pytest
 
 from backend.app.agents import AgentAdapter, AgentCapabilities, AgentRegistry, FakeAdapter
 from backend.app.config import Settings
-from backend.app.db.mongo import create_mongo_client, ping_mongo
-from backend.app.db.redis_client import create_redis_client, ping_redis, thread_stream_key
 from backend.app.db.repositories import MessageRepository, ThreadRepository
+from backend.app.db.sqlite import SQLiteDatabase, SQLiteEventStore
 from backend.app.models import (
     AgentEvent,
     AgentEventType,
@@ -60,104 +59,98 @@ class _CrashingLiveAdapter(AgentAdapter):
         return None
 
 
-async def _connect_live_deps(tmp_path: Path):
-    base = Settings(_env_file=".env")
-    test_db_name = f"3pin_test_{uuid4().hex[:8]}"
-    settings = Settings(
-        _env_file=None,
-        mongo_uri=base.mongo_uri,
-        mongo_db=test_db_name,
-        redis_url=base.redis_url,
-        allowed_workspace_roots=[str(tmp_path)],
+async def test_sqlite_runner_streaming_cursor_stop_double_start_and_crash(
+    tmp_path: Path,
+) -> None:
+    """Integration test against a persistent on-disk SQLite database."""
+    settings = Settings(_env_file=None, allowed_workspace_roots=[str(tmp_path)])
+    db_path = tmp_path / "runner-integration.sqlite3"
+    database = SQLiteDatabase(db_path)
+    await database.initialize()
+    thread_repo = ThreadRepository(database)
+    message_repo = MessageRepository(database)
+    event_store = SQLiteEventStore(database)
+    registry = AgentRegistry()
+    registry.register(FakeAdapter)
+    registry.register(_SlowLiveFakeAdapter)
+    registry.register(_CrashingLiveAdapter)
+
+    runner = AgentRunner(
+        thread_repo=thread_repo,
+        message_repo=message_repo,
+        event_store=event_store,
+        registry=registry,
+        settings=settings,
     )
-    mongo_client = create_mongo_client(settings)
-    redis_client = create_redis_client(settings)
 
-    if not (await ping_mongo(mongo_client) and await ping_redis(redis_client)):
-        await redis_client.aclose()
-        await mongo_client.close()
-        pytest.skip("Live MongoDB or Redis is not reachable")
+    # 1. Normal streaming run + opaque cursor + persisted assistant message
+    t1 = await thread_repo.create(
+        Thread(id=f"live-{uuid4().hex[:8]}", agent="fake", workspace=str(tmp_path))
+    )
+    run_id = await runner.start_run(t1.id, "Live test prompt")
+    await runner.wait_for_run(t1.id, timeout=5.0)
 
-    return settings, mongo_client, redis_client
+    t1_after = await thread_repo.get(t1.id)
+    assert t1_after is not None
+    assert t1_after.status == ThreadStatus.IDLE
+    assert t1_after.active_run_id is None
 
+    msgs = await message_repo.list_by_thread(t1.id)
+    assert len(msgs) == 1
+    assert msgs[0].role == MessageRole.ASSISTANT
+    assert msgs[0].run_id == run_id
+    assert "Live test prompt" in msgs[0].content
 
-async def test_live_runner_streaming_cursor_stop_double_start_and_crash(tmp_path: Path) -> None:
-    """Integration test against real MongoDB and Redis Streams containers."""
-    settings, mongo_client, redis_client = await _connect_live_deps(tmp_path)
-    created_thread_ids: list[str] = []
+    all_events = await runner.list_events(t1.id)
+    assert len(all_events) == 5
+    assert all_events[0].id == "e1:1"
+    tail_events = await runner.list_events(t1.id, after=all_events[1].id)
+    assert len(tail_events) == 3
+    assert await runner.list_events(t1.id, after=all_events[-1].id) == []
 
-    try:
-        db = mongo_client[settings.mongo_db]
-        thread_repo = ThreadRepository(db)
-        message_repo = MessageRepository(db)
-        registry = AgentRegistry()
-        registry.register(FakeAdapter)
-        registry.register(_SlowLiveFakeAdapter)
-        registry.register(_CrashingLiveAdapter)
-
-        runner = AgentRunner(
-            thread_repo=thread_repo,
-            message_repo=message_repo,
-            redis_client=redis_client,
-            registry=registry,
-            settings=settings,
+    # 2. Double-start rejected + clean stop
+    t2 = await thread_repo.create(
+        Thread(
+            id=f"live-{uuid4().hex[:8]}",
+            agent="slow-live-fake",
+            workspace=str(tmp_path),
         )
+    )
+    await runner.start_run(t2.id, "Slow live run")
+    with pytest.raises(ThreadAlreadyRunningError):
+        await runner.start_run(t2.id, "Duplicate run")
 
-        # 1. Normal streaming run + Redis cursor + MongoDB assistant message
-        t1 = await thread_repo.create(
-            Thread(id=f"live-{uuid4().hex[:8]}", agent="fake", workspace=str(tmp_path))
+    await asyncio.sleep(0.25)
+    stopped = await runner.stop_run(t2.id)
+    assert stopped.status == ThreadStatus.STOPPED
+    assert stopped.active_run_id is None
+
+    # 3. Crashing adapter sets thread status to error
+    t3 = await thread_repo.create(
+        Thread(
+            id=f"live-{uuid4().hex[:8]}",
+            agent="crash-live-fake",
+            workspace=str(tmp_path),
         )
-        created_thread_ids.append(t1.id)
-        run_id = await runner.start_run(t1.id, "Live test prompt")
-        await runner.wait_for_run(t1.id, timeout=5.0)
+    )
+    await runner.start_run(t3.id, "Crash live run")
+    await runner.wait_for_run(t3.id, timeout=5.0)
 
-        t1_after = await thread_repo.get(t1.id)
-        assert t1_after is not None
-        assert t1_after.status == ThreadStatus.IDLE
-        assert t1_after.active_run_id is None
+    t3_after = await thread_repo.get(t3.id)
+    assert t3_after is not None
+    assert t3_after.status == ThreadStatus.ERROR
+    assert "Live crash test" in (t3_after.last_error or "")
 
-        msgs = await message_repo.list_by_thread(t1.id)
-        assert len(msgs) == 1
-        assert msgs[0].role == MessageRole.ASSISTANT
-        assert msgs[0].run_id == run_id
-        assert "Live test prompt" in msgs[0].content
-
-        all_events = await runner.list_events(t1.id)
-        assert len(all_events) == 5
-        assert all_events[0].id is not None
-        tail_events = await runner.list_events(t1.id, after=all_events[1].id)
-        assert len(tail_events) == 3
-        assert await runner.list_events(t1.id, after=all_events[-1].id) == []
-
-        # 2. Double-start rejected + clean stop
-        t2 = await thread_repo.create(
-            Thread(id=f"live-{uuid4().hex[:8]}", agent="slow-live-fake", workspace=str(tmp_path))
-        )
-        created_thread_ids.append(t2.id)
-        await runner.start_run(t2.id, "Slow live run")
-        with pytest.raises(ThreadAlreadyRunningError):
-            await runner.start_run(t2.id, "Duplicate run")
-
-        await asyncio.sleep(0.25)
-        stopped = await runner.stop_run(t2.id)
-        assert stopped.status == ThreadStatus.STOPPED
-        assert stopped.active_run_id is None
-
-        # 3. Crashing adapter sets thread status to error in MongoDB
-        t3 = await thread_repo.create(
-            Thread(id=f"live-{uuid4().hex[:8]}", agent="crash-live-fake", workspace=str(tmp_path))
-        )
-        created_thread_ids.append(t3.id)
-        await runner.start_run(t3.id, "Crash live run")
-        await runner.wait_for_run(t3.id, timeout=5.0)
-
-        t3_after = await thread_repo.get(t3.id)
-        assert t3_after is not None
-        assert t3_after.status == ThreadStatus.ERROR
-        assert "Live crash test" in (t3_after.last_error or "")
-    finally:
-        for tid in created_thread_ids:
-            await redis_client.delete(thread_stream_key(tid))
-        await mongo_client.drop_database(settings.mongo_db)
-        await redis_client.aclose()
-        await mongo_client.close()
+    # 4. Reopen the same file with fresh objects: threads, messages, events persist
+    await database.close()
+    reopened = SQLiteDatabase(db_path)
+    await reopened.initialize()
+    reloaded_threads = ThreadRepository(reopened)
+    reloaded_messages = MessageRepository(reopened)
+    reloaded_events = SQLiteEventStore(reopened)
+    t1_reloaded = await reloaded_threads.get(t1.id)
+    assert t1_reloaded is not None
+    assert t1_reloaded.status == ThreadStatus.IDLE
+    assert len(await reloaded_messages.list_by_thread(t1.id)) == 1
+    assert len(await reloaded_events.read(t1.id)) == 5
+    await reopened.close()

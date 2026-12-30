@@ -4,7 +4,6 @@ from dataclasses import dataclass
 from typing import Literal
 from uuid import uuid4
 
-from redis.asyncio import Redis
 
 from backend.app.agents.acp_adapter import (
     PermissionAlreadyResolvedError,
@@ -13,7 +12,7 @@ from backend.app.agents.acp_adapter import (
 from backend.app.agents.base import AgentAdapter
 from backend.app.agents.registry import AgentRegistry
 from backend.app.config import Settings
-from backend.app.db.redis_client import append_stream_event, read_stream_events
+from backend.app.db.sqlite import SQLiteEventStore
 from backend.app.db.repositories import MessageRepository, ThreadRepository
 from backend.app.models import (
     AgentEvent,
@@ -55,14 +54,14 @@ class _ActiveRun:
 
 
 class AgentRunner:
-    """Coordinates single-run-per-thread agent execution, Redis streaming, and persistence."""
+    """Coordinates agent execution, SQLite event streaming, and persistence."""
 
     def __init__(
         self,
         *,
         thread_repo: ThreadRepository,
         message_repo: MessageRepository,
-        redis_client: Redis,
+        event_store: SQLiteEventStore,
         registry: AgentRegistry,
         settings: Settings,
         chunk_flush_interval: float = 0.15,
@@ -70,7 +69,7 @@ class AgentRunner:
     ) -> None:
         self._thread_repo = thread_repo
         self._message_repo = message_repo
-        self._redis = redis_client
+        self._event_store = event_store
         self._registry = registry
         self._settings = settings
         self._chunk_flush_interval = chunk_flush_interval
@@ -141,8 +140,8 @@ class AgentRunner:
         await self._execute_run(thread, prompt, workspace_path, active)
 
     async def _push_event(self, event: AgentEvent) -> None:
-        """Append an AgentEvent to the thread's Redis Stream."""
-        await append_stream_event(self._redis, event)
+        """Append an AgentEvent to the thread's SQLite event stream."""
+        await self._event_store.append(event)
 
     async def _stream_adapter_events(
         self,
@@ -152,7 +151,7 @@ class AgentRunner:
         error_messages: list[str],
         state: dict[str, object],
     ) -> None:
-        """Consume adapter events, batch consecutive text/thought chunks, and push to Redis."""
+        """Consume adapter events, batch consecutive text/thought chunks, and persist them."""
         pending_template: AgentEvent | None = None
         pending_parts: list[str] = []
         pending_chars = 0
@@ -221,17 +220,21 @@ class AgentRunner:
                         )
                 elif (event.metadata or {}).get("approval_timeout"):
                     timed_out_id = (event.metadata or {}).get("request_id")
+                    clear_timeout = True
                     if isinstance(timed_out_id, str):
                         self._answered_request_ids.setdefault(thread_id, set()).add(
                             timed_out_id
                         )
                         if active.pending_request_id == timed_out_id:
                             active.pending_request_id = None
-                    await self._thread_repo.update(
-                        thread_id,
-                        awaiting_approval=False,
-                        pending_approval=None,
-                    )
+                        elif active.pending_request_id is not None:
+                            clear_timeout = False
+                    if clear_timeout:
+                        await self._thread_repo.update(
+                            thread_id,
+                            awaiting_approval=False,
+                            pending_approval=None,
+                        )
 
                 meta = event.metadata or {}
                 if meta.get("denied"):
@@ -245,7 +248,7 @@ class AgentRunner:
                     if event.text:
                         error_messages.append(event.text)
                 if event.type == AgentEventType.DONE:
-                    # Hold DONE until MongoDB persists the final message and thread status.
+                    # Hold DONE until SQLite persists the final message and thread status.
                     state["done_event"] = event
                     continue
                 await self._push_event(event)
@@ -263,7 +266,7 @@ class AgentRunner:
         workspace_path: str,
         active: _ActiveRun,
     ) -> None:
-        """Run adapter lifecycle, stream events to Redis, and finalize MongoDB state."""
+        """Run adapter lifecycle, stream events to SQLite, and finalize thread state."""
         text_parts: list[str] = []
         error_messages: list[str] = []
         state: dict[str, object] = {"saw_error": False, "done_event": None}
@@ -436,7 +439,7 @@ class AgentRunner:
                 last_error=last_error,
             )
 
-            # Emit DONE only after MongoDB has persisted the assistant message and final status.
+            # Emit DONE only after SQLite has persisted the assistant message and final status.
             await self._push_event(final_done)
 
             if self._active_runs.get(thread.id) is active:
@@ -480,10 +483,8 @@ class AgentRunner:
 
             answered.add(request_id)
             active.pending_request_id = None
-            updated = await self._thread_repo.update(
-                thread_id,
-                awaiting_approval=False,
-                pending_approval=None,
+            updated = await self._thread_repo.clear_pending_approval(
+                thread_id, request_id
             )
             return updated or thread
 
@@ -539,8 +540,8 @@ class AgentRunner:
     async def list_events(
         self, thread_id: str, *, after: str | None = None, count: int = 200
     ) -> list[AgentEvent]:
-        """Read live events for a thread after the given Redis Stream cursor."""
-        return await read_stream_events(self._redis, thread_id, after=after, count=count)
+        """Read live events for a thread after the given opaque SQLite cursor."""
+        return await self._event_store.read(thread_id, after=after, count=count)
 
     async def shutdown(self) -> None:
         """Stop all active runs cleanly during backend shutdown."""

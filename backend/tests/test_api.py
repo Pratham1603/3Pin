@@ -1,12 +1,9 @@
 import asyncio
 import subprocess
 import sys
-from copy import deepcopy
 from pathlib import Path
-from typing import Any
 
 import httpx
-from pymongo import DESCENDING, ReturnDocument
 
 from backend.app.agents import (
     AcpAgentConfig,
@@ -15,158 +12,18 @@ from backend.app.agents import (
     FakeAdapter,
 )
 from backend.app.config import Settings
-from backend.app.db.redis_client import thread_stream_key
 from backend.app.db.repositories import ThreadRepository
+from backend.app.db.sqlite import SQLiteDatabase
 from backend.app.main import create_app
-from backend.app.models import Message, MessageRole, PendingApproval, Thread, ThreadStatus
-
-
-class _DeleteResult:
-    def __init__(self, deleted_count: int) -> None:
-        self.deleted_count = deleted_count
-
-
-class _InMemoryCursor:
-    def __init__(self, docs: list[dict[str, Any]]) -> None:
-        self._docs = docs
-        self._sort_spec: list[tuple[str, int]] = []
-        self._limit_value: int | None = None
-
-    def sort(self, key_or_list: list[tuple[str, int]]) -> "_InMemoryCursor":
-        self._sort_spec = list(key_or_list)
-        return self
-
-    def limit(self, length: int) -> "_InMemoryCursor":
-        self._limit_value = length
-        return self
-
-    async def to_list(self, length: int | None = None) -> list[dict[str, Any]]:
-        result = list(self._docs)
-        for field, direction in reversed(self._sort_spec):
-            result.sort(key=lambda d: d[field], reverse=(direction == DESCENDING))
-        cap = self._limit_value if self._limit_value is not None else length
-        if cap is not None:
-            result = result[:cap]
-        return [deepcopy(doc) for doc in result]
-
-
-class _InMemoryCollection:
-    def __init__(self) -> None:
-        self.docs: dict[Any, dict[str, Any]] = {}
-
-    async def insert_one(self, doc: dict[str, Any]) -> None:
-        stored = deepcopy(doc)
-        self.docs[stored["_id"]] = stored
-
-    async def find_one(self, query: dict[str, Any]) -> dict[str, Any] | None:
-        for doc in self.docs.values():
-            if all(doc.get(k) == v for k, v in query.items()):
-                return deepcopy(doc)
-        return None
-
-    async def delete_one(self, query: dict[str, Any]) -> _DeleteResult:
-        for doc_id, doc in list(self.docs.items()):
-            if all(doc.get(key) == value for key, value in query.items()):
-                del self.docs[doc_id]
-                return _DeleteResult(1)
-        return _DeleteResult(0)
-
-    async def delete_many(self, query: dict[str, Any]) -> _DeleteResult:
-        matched = [
-            doc_id
-            for doc_id, doc in self.docs.items()
-            if all(doc.get(key) == value for key, value in query.items())
-        ]
-        for doc_id in matched:
-            del self.docs[doc_id]
-        return _DeleteResult(len(matched))
-
-    def find(self, query: dict[str, Any] | None = None) -> _InMemoryCursor:
-        query = query or {}
-        matched = [
-            deepcopy(doc)
-            for doc in self.docs.values()
-            if all(doc.get(k) == v for k, v in query.items())
-        ]
-        return _InMemoryCursor(matched)
-
-    async def find_one_and_update(
-        self,
-        query: dict[str, Any],
-        update: dict[str, Any],
-        return_document: ReturnDocument = ReturnDocument.BEFORE,
-    ) -> dict[str, Any] | None:
-        for doc_id, doc in self.docs.items():
-            if all(doc.get(k) == v for k, v in query.items()):
-                before = deepcopy(doc)
-                if "$set" in update:
-                    doc.update(deepcopy(update["$set"]))
-                self.docs[doc_id] = doc
-                return deepcopy(doc) if return_document == ReturnDocument.AFTER else before
-        return None
-
-
-class _InMemoryDatabase:
-    def __init__(self) -> None:
-        self.collections: dict[str, _InMemoryCollection] = {}
-
-    def __getitem__(self, name: str) -> _InMemoryCollection:
-        if name not in self.collections:
-            self.collections[name] = _InMemoryCollection()
-        return self.collections[name]
-
-
-class _InMemoryRedisStreams:
-    def __init__(self) -> None:
-        self._streams: dict[str, list[tuple[str, dict[str, str]]]] = {}
-        self._seq = 0
-
-    async def xadd(
-        self,
-        name: str,
-        fields: dict[str, str],
-        maxlen: int | None = None,
-        approximate: bool = True,
-    ) -> str:
-        self._seq += 1
-        stream_id = f"1000-{self._seq}"
-        items = self._streams.setdefault(name, [])
-        items.append((stream_id, dict(fields)))
-        if maxlen is not None and len(items) > maxlen:
-            self._streams[name] = items[-maxlen:]
-        return stream_id
-
-    async def delete(self, name: str) -> int:
-        return int(self._streams.pop(name, None) is not None)
-
-    @staticmethod
-    def _parse_id(stream_id: str) -> tuple[int, int]:
-        ms, seq = stream_id.split("-")
-        return int(ms), int(seq)
-
-    async def xrange(
-        self,
-        name: str,
-        min: str = "-",
-        max: str = "+",
-        count: int | None = None,
-    ) -> list[tuple[str, dict[str, str]]]:
-        items = self._streams.get(name, [])
-        exclusive = min.startswith("(")
-        min_key = min[1:] if exclusive else min
-        result: list[tuple[str, dict[str, str]]] = []
-        for entry_id, fields in items:
-            if min_key != "-":
-                entry_tuple = self._parse_id(entry_id)
-                min_tuple = self._parse_id(min_key)
-                if exclusive and entry_tuple <= min_tuple:
-                    continue
-                if not exclusive and entry_tuple < min_tuple:
-                    continue
-            result.append((entry_id, dict(fields)))
-            if count is not None and len(result) >= count:
-                break
-        return result
+from backend.app.models import (
+    AgentEvent,
+    AgentEventType,
+    Message,
+    MessageRole,
+    PendingApproval,
+    Thread,
+    ThreadStatus,
+)
 
 
 class _SlowFakeAdapter(FakeAdapter):
@@ -182,20 +39,18 @@ def _build_test_app(tmp_path: Path):
     registry.register(FakeAdapter)
     registry.register(_SlowFakeAdapter)
     settings = Settings(_env_file=None, allowed_workspace_roots=[str(tmp_path)])
-    db = _InMemoryDatabase()
-    redis = _InMemoryRedisStreams()
     return create_app(
         settings,
         registry=registry,
-        mongo_db=db,
-        redis_client=redis,
+        database=SQLiteDatabase(tmp_path / "api-test.sqlite3"),
     )
 
 
 async def test_new_conversation_clears_agent_session_id(tmp_path: Path) -> None:
     """The new-conversation endpoint clears saved agent context for idle threads."""
     app = _build_test_app(tmp_path)
-    thread_repo = ThreadRepository(app.state.mongo_db)  # type: ignore[arg-type]
+    await app.state.database.initialize()
+    thread_repo = ThreadRepository(app.state.database)
     thread = await thread_repo.create(
         Thread(
             id="t-new-conversation",
@@ -217,8 +72,9 @@ async def test_new_conversation_clears_agent_session_id(tmp_path: Path) -> None:
 
 async def test_startup_recovers_threads_left_active_after_restart(tmp_path: Path) -> None:
     """A new backend process clears stale run and approval state on startup."""
-    db = _InMemoryDatabase()
-    thread_repo = ThreadRepository(db)  # type: ignore[arg-type]
+    db = SQLiteDatabase(tmp_path / "recovery-test.sqlite3")
+    await db.initialize()
+    thread_repo = ThreadRepository(db)
     running = await thread_repo.create(
         Thread(
             id="stale-running",
@@ -245,8 +101,7 @@ async def test_startup_recovers_threads_left_active_after_restart(tmp_path: Path
 
     app = create_app(
         Settings(_env_file=None, allowed_workspace_roots=[str(tmp_path)]),
-        mongo_db=db,
-        redis_client=_InMemoryRedisStreams(),
+        database=db,
     )
     async with app.router.lifespan_context(app):
         recovered_running = await thread_repo.get(running.id)
@@ -265,7 +120,7 @@ async def test_startup_recovers_threads_left_active_after_restart(tmp_path: Path
 
 
 async def test_list_agents_and_thread_crud_validation(tmp_path: Path) -> None:
-    """Verify /agents, /threads CRUD, and 404/422 error responses without Docker."""
+    """Verify /agents, /threads CRUD, and 404/422 error responses without external services."""
     sub_dir = tmp_path / "repo"
     sub_dir.mkdir()
     outside_dir = tmp_path.parent
@@ -380,14 +235,21 @@ async def test_delete_thread_removes_messages_and_event_stream(tmp_path: Path) -
                 content="hello",
             )
         )
-        stream_key = thread_stream_key(thread_id)
-        await app.state.redis_client.xadd(stream_key, {"payload": "event"})
+        await app.state.event_store.append(
+            AgentEvent(
+                thread_id=thread_id,
+                run_id="delete-run",
+                type=AgentEventType.STATUS,
+                text="event",
+            )
+        )
+        assert len(await app.state.event_store.read(thread_id)) == 1
 
         deleted = await client.delete(f"/threads/{thread_id}")
         assert deleted.status_code == 204
         assert (await client.get(f"/threads/{thread_id}")).status_code == 404
         assert await app.state.message_repo.list_by_thread(thread_id) == []
-        assert stream_key not in app.state.redis_client._streams
+        assert await app.state.event_store.read(thread_id) == []
 
         active = await client.post(
             "/threads",
@@ -622,8 +484,7 @@ async def test_approvals_endpoint_approve_decline_404_and_409(tmp_path: Path) ->
     app = create_app(
         settings,
         registry=registry,
-        mongo_db=_InMemoryDatabase(),
-        redis_client=_InMemoryRedisStreams(),
+        database=SQLiteDatabase(tmp_path / "approvals-test.sqlite3"),
     )
 
     async with (
@@ -649,7 +510,8 @@ async def test_approvals_endpoint_approve_decline_404_and_409(tmp_path: Path) ->
         assert run.status_code == 202
 
         pending_req = None
-        for _ in range(100):
+        approval_deadline = asyncio.get_running_loop().time() + 15.0
+        while asyncio.get_running_loop().time() < approval_deadline:
             detail = (await client.get(f"/threads/{tid}")).json()
             if detail["awaiting_approval"] and detail["pending_approval"] is not None:
                 pending_req = detail["pending_approval"]
@@ -678,7 +540,8 @@ async def test_approvals_endpoint_approve_decline_404_and_409(tmp_path: Path) ->
         )
         assert dup.status_code == 409
 
-        for _ in range(40):
+        run_deadline = asyncio.get_running_loop().time() + 15.0
+        while asyncio.get_running_loop().time() < run_deadline:
             detail = (await client.get(f"/threads/{tid}")).json()
             if detail["status"] == "idle":
                 break

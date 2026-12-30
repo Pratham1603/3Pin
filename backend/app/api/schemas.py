@@ -64,7 +64,7 @@ class RunStartedResponse(BaseModel):
 
 
 class EventListResponse(BaseModel):
-    """Response containing Redis Stream events after a given cursor."""
+    """Response containing stored events after a given opaque cursor."""
 
     thread_id: str
     events: list[AgentEvent]

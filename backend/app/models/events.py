@@ -34,16 +34,3 @@ class AgentEvent(BaseModel):
     is_error: bool = False
     metadata: dict[str, Any] = Field(default_factory=dict)
     timestamp: datetime = Field(default_factory=utc_now)
-
-    def to_stream_fields(self) -> dict[str, str]:
-        """Serialize the event into flat string fields for Redis XADD."""
-        return {"payload": self.model_dump_json(exclude={"id"})}
-
-    @classmethod
-    def from_stream_entry(cls, stream_id: str, fields: dict[str, str]) -> "AgentEvent":
-        """Deserialize a Redis Stream entry into an AgentEvent with its stream id."""
-        payload = fields.get("payload")
-        if payload is None:
-            raise ValueError("Missing 'payload' field in Redis stream entry")
-        event = cls.model_validate_json(payload)
-        return event.model_copy(update={"id": stream_id})

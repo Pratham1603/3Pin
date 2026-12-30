@@ -46,3 +46,13 @@ Add a short entry at the end of each completed phase.
 
 - **Decision:** Enable worktrees only when `WORKTREE_ROOT` is explicitly configured. Require a clean source Git repository and a managed root inside `ALLOWED_WORKSPACE_ROOTS` but outside the source repository. Keep non-Git and unborn repositories in the shared folder with a visible notice; block thread deletion when its worktree is dirty.
 - **Why:** Explicit configuration keeps current installs on their existing shared-folder behavior. Requiring a clean source gives each branch a clear starting commit, and preserving dirty worktrees avoids silently discarding agent changes.
+
+## Phase 8 — Reconcile, stabilize, and CI
+
+- **Decision:** Keep `3pin-mongo` and `3pin-redis` as the current Compose names; do not remove older `agenthub-*` containers automatically. Warn on filesystem, home, project, and project-ancestor workspace roots. Add Ubuntu 24.04 CI with read-only repository permission and SHA-pinned actions. Keep the OpenCode permission override unchanged pending a fresh successful CLI audit.
+- **Why:** The Compose history confirms the names changed during the AgentHub-to-3PIN rename, while Docker does not remove old named containers on its own. A fresh permission report is needed before changing inherited OpenCode rules.
+
+## Phase 9 — Local-first SQLite storage
+
+- **Decision:** Make SQLite the only runtime store using standard-library `sqlite3` via `asyncio.to_thread` (no new runtime dependency), with WAL mode, `BEGIN IMMEDIATE` writes, one local database file in the data directory (`%APPDATA%\3PIN` on Windows, overridable with `THREE_PIN_DATA_DIR`), and 5,000 retained events per thread. Keep the event cursor opaque (`e1:<seq>`). Remove MongoDB, Redis, and Docker Compose from runtime/configuration; keep an optional one-time read-only Mongo importer for threads and messages only, with PyMongo as an optional `migration` extra. Do not migrate Redis events.
+- **Why:** The goal is a local-first app that runs without Docker or external services. Standard-library SQLite adds no runtime dependency, WAL allows the UI poller to read while a run writes, and keeping the cursor opaque preserves the API/UI contract. An optional importer protects legacy transcript data without carrying MongoDB/Redis into normal installs.
