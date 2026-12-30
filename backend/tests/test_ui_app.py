@@ -415,10 +415,10 @@ def test_streamlit_app_shows_worktree_binding_and_locks_source_path() -> None:
     fake_client = _FakeApiClient()
     fake_client.threads["t1"].update(
         {
-            "workspace": r"C:\Users\Pratham\3pin-worktrees\repo\t1",
-            "source_workspace": r"C:\Users\Pratham\sample-project",
+            "workspace": r"<WORKTREE_ROOT>\repo\t1",
+            "source_workspace": r"<SOURCE_PROJECT>",
             "workspace_mode": "worktree",
-            "worktree_path": r"C:\Users\Pratham\3pin-worktrees\repo\t1",
+            "worktree_path": r"<WORKTREE_ROOT>\repo\t1",
             "worktree_branch": "3pin/thread/t1",
         }
     )

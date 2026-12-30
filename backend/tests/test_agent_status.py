@@ -22,7 +22,7 @@ async def test_agent_status_checks_version_and_never_checks_auth(
     monkeypatch.setattr(
         agents_api.shutil,
         "which",
-        lambda command: r"C:\Tools\opencode.cmd" if command == "opencode" else None,
+        lambda command: r"<TOOLS>\opencode.cmd" if command == "opencode" else None,
     )
     monkeypatch.setattr(agents_api.subprocess, "run", fake_run)
     app = create_app(
@@ -46,7 +46,7 @@ async def test_agent_status_checks_version_and_never_checks_auth(
     assert "opencode auth login" in statuses["opencode"]["login_hint"]
     assert commands == [
         (
-            [r"C:\Tools\opencode.cmd", "--version"],
+            [r"<TOOLS>\opencode.cmd", "--version"],
             {
                 "capture_output": True,
                 "text": True,
@@ -81,7 +81,7 @@ async def test_agent_status_reports_missing_cli(monkeypatch: Any) -> None:
 async def test_agent_status_reports_version_timeout(monkeypatch: Any) -> None:
     """A hung --version process is bounded and reported as an install check error."""
     monkeypatch.setattr(
-        agents_api.shutil, "which", lambda _command: r"C:\Tools\opencode.cmd"
+        agents_api.shutil, "which", lambda _command: r"<TOOLS>\opencode.cmd"
     )
 
     def timeout_run(*_args: Any, **_kwargs: Any) -> Any:
