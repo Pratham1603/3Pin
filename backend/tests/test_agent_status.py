@@ -44,6 +44,10 @@ async def test_agent_status_checks_version_and_never_checks_auth(
     assert statuses["opencode"]["version"] == "OpenCode 1.19.6"
     assert statuses["opencode"]["logged_in"] is None
     assert "opencode auth login" in statuses["opencode"]["login_hint"]
+    assert statuses["antigravity"]["installed"] is False
+    assert statuses["antigravity"]["install_error"] == "agy was not found on PATH."
+    assert statuses["antigravity"]["logged_in"] is None
+    assert "agy acp --login" in statuses["antigravity"]["login_hint"]
     assert commands == [
         (
             [r"<TOOLS>\opencode.cmd", "--version"],
@@ -56,6 +60,60 @@ async def test_agent_status_checks_version_and_never_checks_auth(
             },
         )
     ]
+
+
+async def test_agent_status_checks_antigravity_version_with_timeout(
+    monkeypatch: Any,
+) -> None:
+    """Status checks Antigravity's --version with the same bounded settings."""
+    commands: list[tuple[list[str], dict[str, Any]]] = []
+
+    def fake_which(command: str) -> str | None:
+        return {
+            "opencode": r"<TOOLS>\opencode.cmd",
+            "agy": r"<TOOLS>\agy.exe",
+        }.get(command)
+
+    def fake_run(command: list[str], **kwargs: Any) -> Any:
+        commands.append((command, kwargs))
+        if command[0].endswith("agy.exe"):
+            return SimpleNamespace(returncode=0, stdout="1.5.27\n", stderr="")
+        return SimpleNamespace(returncode=0, stdout="OpenCode 1.19.6\n", stderr="")
+
+    monkeypatch.setattr(agents_api.shutil, "which", fake_which)
+    monkeypatch.setattr(agents_api.subprocess, "run", fake_run)
+    app = create_app(
+        Settings(_env_file=None),
+        registry=create_default_registry(),
+    )
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.get("/agents/status")
+
+    assert response.status_code == 200
+    statuses = {item["name"]: item for item in response.json()}
+    assert statuses["antigravity"]["installed"] is True
+    assert statuses["antigravity"]["version"] == "1.5.27"
+    assert statuses["antigravity"]["install_error"] is None
+    assert statuses["antigravity"]["logged_in"] is None
+    assert "agy acp --login" in statuses["antigravity"]["login_hint"]
+    assert [command for command, _ in commands] == [
+        [r"<TOOLS>\opencode.cmd", "--version"],
+        [r"<TOOLS>\agy.exe", "--version"],
+    ]
+    assert all(
+        kwargs
+        == {
+            "capture_output": True,
+            "text": True,
+            "timeout": 15,
+            "check": False,
+            "shell": False,
+        }
+        for _, kwargs in commands
+    )
 
 
 async def test_agent_status_reports_missing_cli(monkeypatch: Any) -> None:

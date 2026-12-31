@@ -154,19 +154,31 @@ async def capture_session(
     timeout_seconds: float,
     ask_permissions: bool = False,
     decision: str = "cancelled",
+    command: str | None = None,
+    agent_args: list[str] | None = None,
 ) -> int:
     """Capture a new prompt, and optionally resume that session for a second prompt."""
-    registry = create_default_registry()
-    config = registry.get_acp_config(agent_id)
-    if config is None:
-        raise ValueError(f"Agent '{agent_id}' is not an ACP agent in the registry")
-
     if not workspace.is_dir():
         raise FileNotFoundError(f"Workspace folder does not exist: {workspace}")
 
-    executable = resolve_command(config.command)
-    proc_env = build_agent_env(config.env)
-    if ask_permissions:
+    if command is not None:
+        executable = resolve_command(command)
+        args = list(agent_args or [])
+        extra_env: dict[str, str] = {}
+    else:
+        registry = create_default_registry()
+        config = registry.get_acp_config(agent_id)
+        if config is None:
+            raise ValueError(
+                f"Agent '{agent_id}' is not an ACP agent in the registry; "
+                "pass --command and --arg to capture it before registration"
+            )
+        executable = resolve_command(config.command)
+        args = list(config.args)
+        extra_env = dict(config.env)
+
+    proc_env = build_agent_env(extra_env)
+    if ask_permissions and agent_id == "opencode":
         proc_env["OPENCODE_PERMISSION"] = '{"edit":"ask","bash":"ask"}'
 
     recorded: list[dict[str, Any]] = []
@@ -188,7 +200,7 @@ async def capture_session(
         async with spawn_agent_process(
             _CaptureClient(decision=decision),
             executable,
-            *config.args,
+            *args,
             env=proc_env,
             cwd=str(workspace),
             transport_kwargs={
@@ -341,13 +353,33 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--ask-permissions",
         action="store_true",
-        help='Set OPENCODE_PERMISSION={"edit":"ask","bash":"ask"} for this run',
+        help=(
+            'Set OPENCODE_PERMISSION={"edit":"ask","bash":"ask"} for OpenCode '
+            "captures"
+        ),
     )
     parser.add_argument(
         "--decision",
         choices=["cancelled", "reject", "once"],
         default="cancelled",
         help="How to answer session/request_permission (default: cancelled)",
+    )
+    parser.add_argument(
+        "--command",
+        help=(
+            "Override the registry command with an executable path/name "
+            "(for capturing an agent before registration)"
+        ),
+    )
+    parser.add_argument(
+        "--arg",
+        dest="agent_args",
+        action="append",
+        default=None,
+        help=(
+            "Agent argument when --command is used; repeat for each argument "
+            "(for example: --arg=acp --arg=--process-per-session)"
+        ),
     )
     return parser.parse_args()
 
@@ -371,6 +403,8 @@ def main() -> None:
             timeout_seconds=args.timeout,
             ask_permissions=args.ask_permissions,
             decision=args.decision,
+            command=args.command,
+            agent_args=args.agent_args,
         )
     )
 

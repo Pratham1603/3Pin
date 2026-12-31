@@ -84,6 +84,7 @@ def test_registry_register_get_list_and_unknown() -> None:
     agent_names = [agent.name for agent in agents]
     assert "fake" in agent_names
     assert "opencode" in agent_names
+    assert "antigravity" in agent_names
     fake_info = next(agent for agent in agents if agent.name == "fake")
     assert fake_info.capabilities.supports_stop is True
     assert isinstance(registry.create("fake"), FakeAdapter)

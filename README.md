@@ -12,6 +12,7 @@ A local-first web UI and FastAPI control plane for driving multiple coding-agent
 
 > **Safety Warning:** Coding agents can read files, edit files, and run shell commands inside the thread's project folder.
 > - OpenCode is launched with per-process `OPENCODE_PERMISSION={"edit":"ask","bash":"ask"}` (without modifying your global OpenCode config), so file edits and shell commands require an explicit **Approve** (`once`) or **Decline** (`reject`) click in the UI (never "always allow", and unanswered requests time out and decline after 120 seconds).
+> - Antigravity CLI is launched with `agy acp --process-per-session`. Its shell-command `session/request_permission` requests use the same **Approve** (`once`) or **Decline** (`reject`) cards, but its default mode auto-approves workspace file edits; keep workspaces disposable and do not rely on approval cards to gate edits.
 > - Even with approvals enabled, always use **throwaway or version-controlled repos**, keep `ALLOWED_WORKSPACE_ROOTS` in `.env` as short and specific as possible (for example, `<WORKSPACE>`), and bind the backend to `127.0.0.1`.
 > - The backend logs a startup warning if an allowed root is `.` or the 3PIN project folder. This warning does not change workspace validation or prevent startup.
 > - While a run is active, the Chat tab shows a **Stop** button and a “Stuck? Stop and retry” hint.
@@ -39,7 +40,7 @@ FastAPI Backend (backend/app/main.py)  [optional Bearer auth via API_TOKEN]
 - Python 3.11+
 - [`uv`](https://docs.astral.sh/uv/)
 - Git
-- At least one ACP-compatible coding CLI installed and signed in (for example, OpenCode `1.19.6`), or use the built-in `FakeAgent` for local development.
+- At least one ACP-compatible coding CLI installed and signed in (for example, OpenCode `1.19.6` or Antigravity CLI `1.5.27`), or use the built-in `FakeAgent` for local development.
 
 ---
 
@@ -160,13 +161,30 @@ When a thread starts from a clean Git repository with a commit, 3PIN creates a `
 
 ---
 
+## Antigravity CLI Setup
+
+3PIN registers **Antigravity CLI (`1.5.27`)** in [registry.py](backend/app/agents/registry.py) using `agy acp --process-per-session` (the command and arguments from the official ACP Registry `antigravity-acp` entry, verified with `agy acp --help`):
+
+1. Verify Antigravity CLI is installed and signed in on your machine:
+   ```bash
+   agy --version
+   agy acp --help
+   ```
+   *(Sign in from your own terminal with `agy acp --login` if you have not already; 3PIN never runs login/auth commands or stores credentials.)*
+2. Add your sandbox folder to `ALLOWED_WORKSPACE_ROOTS` (or the first-run wizard) as usual.
+3. **Permissions (Approvals):** Real captures show Antigravity sends ACP `session/request_permission` for shell commands (`kind="execute"`, `name="run_command"`) with one-time `allow_once` / `reject_once` options (`optionId` `allow` / `deny`). 3PIN maps these to **Approve** (`once`) / **Decline** (`reject`) cards and never offers "always allow". **Important:** Antigravity's default CLI mode auto-approves workspace file edits (`write_file`), so an edit can run without an approval card. Keep workspaces disposable and, if you want edit prompts, add `write_file(*)` to the `ask` list in your own `~/.gemini/antigravity-cli/settings.json` (3PIN does not modify Antigravity's global settings).
+4. Streaming and command approvals are enabled from the real captures. Model selection and session resume stay disabled until a real Antigravity capture proves them. The **Setup** tab checks `agy --version` with a 15-second timeout and shows sign-in guidance only.
+
+---
+
 ## Adding a New Adapter
 
 ### Option A: Add an ACP-Compatible CLI via the Registry (Recommended)
 3PIN uses one generic [AcpAdapter](backend/app/agents/acp_adapter.py) built on the official `agent-client-protocol` Python SDK. Individual ACP agents require **zero** agent-specific branches in the adapter.
 
-1. Confirm the CLI's exact ACP command and flags by running `<cli> --help` locally.
-2. Add an `AcpAgentConfig` entry in `create_default_registry()` inside [registry.py](backend/app/agents/registry.py):
+1. Confirm the CLI's exact ACP command and flags from official docs and by running `<cli> --help` locally.
+2. Capture real sessions before registering the CLI with `scripts/capture_acp_session.py --command <exe> --arg=<flag>` (repeat `--arg` for each argument), covering text, read-only tools, and permission requests/approvals/denials. Anonymize with `uv run python scripts/anonymize_fixtures.py --write`, then replay the fixtures in tests; never fabricate protocol fields.
+3. Add an `AcpAgentConfig` entry in `create_default_registry()` inside [registry.py](backend/app/agents/registry.py):
    ```python
    from backend.app.agents.acp_adapter import AcpAgentConfig
    from backend.app.agents.base import AgentCapabilities
@@ -187,7 +205,7 @@ When a thread starts from a clean Git repository with a commit, 3PIN creates a `
        )
    )
    ```
-3. Declare only the capabilities the CLI really supports. The runner, API, and UI inspect `capabilities` and `GET /agents` rather than branching on agent IDs.
+4. Declare only capabilities proven by captures. The runner, API, and UI inspect `capabilities` and `GET /agents` rather than branching on agent IDs. Do not enable `supports_approvals` unless a real capture includes `session/request_permission`.
 
 ### Option B: Custom Non-ACP Subprocess Adapter
 1. Subclass `AgentAdapter` in `backend/app/agents/` and implement `start(prompt, workspace, settings, *, thread_id, run_id)`, `stream_events()`, and `stop()` (always spawning subprocesses without `shell=True`).
@@ -208,7 +226,7 @@ GitHub Actions runs the same suite on Ubuntu 24.04 for pushes to `main` and pull
 Test coverage across the codebase:
 - **Models, Repositories & Storage:** [test_models.py](backend/tests/test_models.py), [test_repositories.py](backend/tests/test_repositories.py), [test_migration.py](backend/tests/test_migration.py)
 - **Health, Config & Auth:** [test_health.py](backend/tests/test_health.py), [test_auth.py](backend/tests/test_auth.py)
-- **Adapters & Fixture Replays:** [test_fake_adapter.py](backend/tests/test_fake_adapter.py), [test_acp_adapter.py](backend/tests/test_acp_adapter.py) (replaying real OpenCode captures for text, read-only tools, edits, and `session/request_permission` approve/reject, plus `fake_acp_agent.py` subprocess tests for streaming, stop, crash, timeout, and sequential approvals)
+- **Adapters & Fixture Replays:** [test_fake_adapter.py](backend/tests/test_fake_adapter.py), [test_acp_adapter.py](backend/tests/test_acp_adapter.py) (replaying real OpenCode captures for text, read-only tools, edits, and `session/request_permission` approve/reject, real Antigravity CLI captures for text, read-only tools, and command permission approve/decline, plus `fake_acp_agent.py` subprocess tests for streaming, stop, crash, timeout, and sequential approvals)
 - **Runner & Git Diff:** [test_runner.py](backend/tests/test_runner.py), [test_runner_integration.py](backend/tests/test_runner_integration.py), [test_git_service.py](backend/tests/test_git_service.py)
 - **REST API & Streamlit UI:** [test_api.py](backend/tests/test_api.py), [test_api_integration.py](backend/tests/test_api_integration.py), [test_api_client.py](backend/tests/test_api_client.py), [test_ui_app.py](backend/tests/test_ui_app.py)
 - **Launcher & First-run Config:** [test_launcher.py](backend/tests/test_launcher.py), [test_config_store.py](backend/tests/test_config_store.py)
@@ -217,7 +235,7 @@ Test coverage across the codebase:
 
 ## Future Upgrades
 
-- **Approvals flow:** Interactive per-tool `Approve` (`once`) / `Decline` (`reject`) and captured edit previews are live for OpenCode; future upgrades can consider session-scoped read-only allowlists and `supports_approvals` support across additional CLIs.
+- **Approvals flow:** Interactive per-tool `Approve` (`once`) / `Decline` (`reject`) and captured edit previews are live for OpenCode, and command approvals are live for Antigravity CLI; future upgrades can consider session-scoped read-only allowlists, edit-approval guarantees for agents that auto-approve workspace edits, and `supports_approvals` across additional CLIs.
 - **Docker per task:** Run each agent subprocess inside an ephemeral container with only the thread's workspace bind-mounted for stronger filesystem and network isolation.
 - **Mini agent:** Add a small built-in Python agent loop for lightweight local tasks when no external CLI is needed.
 - **More adapters:** Register Gemini CLI, Codex CLI, Claude Code, or other ACP-compliant CLIs once installed and inspected via `<cli> --help`.

@@ -124,4 +124,19 @@ def create_default_registry() -> AgentRegistry:
             ),
         )
     )
+    registry.register_acp(
+        AcpAgentConfig(
+            id="antigravity",
+            display_name="Antigravity CLI",
+            command="agy",
+            args=["acp", "--process-per-session"],
+            capabilities=AgentCapabilities(
+                supports_streaming=True,
+                supports_stop=True,
+                supports_approvals=True,
+                supports_model_selection=False,
+                supports_resume=False,
+            ),
+        )
+    )
     return registry

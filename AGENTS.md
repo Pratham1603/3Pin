@@ -29,6 +29,7 @@ Run the full suite with `uv run pytest -v`. Tests use pytest and pytest-asyncio 
 - Preserve allowed-workspace-root validation and keep backend binding on `127.0.0.1`.
 - Spawn agents with the existing environment allowlist (`build_agent_env`). Do not pass unrelated secrets to subprocesses.
 - OpenCode edit and bash permissions must remain `ask`, set with per-process environment overrides. Never modify global OpenCode configuration.
+- Antigravity CLI runs with `agy acp --process-per-session`. Never add `--dangerously-skip-permissions`, modify `~/.gemini/antigravity-cli/settings.json`, or run its login/auth commands.
 - Approval choices are one-time approve or reject. Never add an “always allow” path. Show the full command on approval cards.
 - A user decline is a normal outcome matched by `tool_call_id`; it is not a run error.
 - Keep timeouts on subprocess and network operations. Keep Git operations read-only.

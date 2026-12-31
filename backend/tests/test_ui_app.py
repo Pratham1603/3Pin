@@ -151,7 +151,20 @@ class _FakeApiClient:
                 "logged_in": True,
                 "login_hint": "No sign-in is required for the built-in agent.",
                 "works": "not_tested",
-            }
+            },
+            {
+                "name": "antigravity",
+                "display_name": "Antigravity CLI",
+                "installed": True,
+                "version": "1.5.27",
+                "install_error": None,
+                "logged_in": None,
+                "login_hint": (
+                    "Sign-in status is not checked by 3PIN. "
+                    "If needed, run `agy acp --login` in your own terminal."
+                ),
+                "works": "not_tested",
+            },
         ]
 
     def list_threads(self, *, limit: int = 100) -> list[dict[str, Any]]:
@@ -426,6 +439,8 @@ def test_streamlit_app_shows_agent_readiness_checks() -> None:
     assert any("Logged in" in value for value in setup_values)
     assert any("Works" in value for value in setup_values)
     assert any("Not tested" in value for value in setup_values)
+    assert any("Antigravity CLI" in value for value in setup_values)
+    assert any("agy acp --login" in value for value in setup_values)
     assert fake_client.agent_status_calls == 1
 
 

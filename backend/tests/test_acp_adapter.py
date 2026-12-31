@@ -683,6 +683,166 @@ def test_replay_opencode_initial_model_option_is_ignored() -> None:
     assert model_option["currentValue"] == "opencode/big-pickle"
 
 
+def test_replay_antigravity_text_fixture() -> None:
+    """Replay real Antigravity text-only ACP capture through the parser."""
+    events, stop_reasons = _replay_fixture("antigravity_text.jsonl")
+    assert stop_reasons == ["end_turn"]
+    assert [event.type for event in events] == [
+        AgentEventType.STATUS,
+        AgentEventType.TEXT,
+        AgentEventType.STATUS,
+    ]
+    assert events[0].metadata.get("kind") == "usage"
+    assert events[1].text == "Hi!"
+    assert events[2].metadata.get("kind") == "usage"
+
+
+def test_replay_antigravity_tool_fixture() -> None:
+    """Replay real Antigravity read-only tool ACP capture through the parser."""
+    events, stop_reasons = _replay_fixture("antigravity_tool.jsonl")
+    assert stop_reasons == ["end_turn"]
+    tool_start = next(e for e in events if e.type == AgentEventType.TOOL_START)
+    assert tool_start.tool_name == "read_file"
+    assert tool_start.metadata["kind"] == "read"
+    assert tool_start.tool_input["Path"].endswith(
+        r"\3pin-antigravity-sandbox\README.md"
+    )
+    tool_end = next(e for e in events if e.type == AgentEventType.TOOL_END)
+    assert tool_end.tool_name == "read_file"
+    assert tool_end.is_error is False
+    assert tool_end.tool_output.startswith("Showing lines 1-3 of 3")
+    assert "# Antigravity sandbox" in (tool_end.tool_output or "")
+    text = "".join(e.text or "" for e in events if e.type == AgentEventType.TEXT)
+    assert "README.md" in text
+
+
+def test_replay_antigravity_permission_command_fixture() -> None:
+    """Replay real Antigravity command permission request and denial."""
+    path = (
+        Path(__file__).resolve().parent
+        / "fixtures"
+        / "acp"
+        / "antigravity_permission_command.jsonl"
+    )
+    records = [
+        json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()
+    ]
+    permission_msg = next(
+        record["message"]
+        for record in records
+        if record["direction"] == "incoming"
+        and record["message"].get("method") == "session/request_permission"
+    )
+    permission_event = parse_acp_permission_request(
+        permission_msg, thread_id="t-ag", run_id="r-ag", request_id="req-ag"
+    )
+    permission = permission_event.metadata["permission"]
+    assert permission["tool_kind"] == "execute"
+    assert permission["title"] == "Get-Content -Raw README.md"
+    assert permission["summary"] == "Get-Content -Raw README.md"
+    assert permission["raw_details"]["rawInput"]["CommandLine"] == (
+        "Get-Content -Raw README.md"
+    )
+    assert [o["option_id"] for o in permission["options"]] == ["allow", "deny"]
+    assert [o["kind"] for o in permission["options"]] == [
+        "allow_once",
+        "reject_once",
+    ]
+
+    response = next(
+        record["message"]["result"]
+        for record in records
+        if record["direction"] == "outgoing"
+        and record["message"].get("id") == permission_msg["id"]
+    )
+    assert response["outcome"]["outcome"] == "selected"
+    assert response["outcome"]["optionId"] == "deny"
+
+    rejected = {permission["tool_call_id"]}
+    events = []
+    stop_reasons = []
+    for record in records:
+        msg = record["message"]
+        if record["direction"] != "incoming":
+            continue
+        if msg.get("method") == "session/update":
+            events.extend(
+                parse_acp_notification(
+                    msg,
+                    thread_id="t-ag",
+                    run_id="r-ag",
+                    rejected_tool_call_ids=rejected,
+                )
+            )
+        elif isinstance(msg.get("result"), dict) and "stopReason" in msg["result"]:
+            stop_reasons.append(msg["result"]["stopReason"])
+
+    assert stop_reasons == ["end_turn"]
+    tool_end = next(e for e in events if e.type == AgentEventType.TOOL_END)
+    assert tool_end.metadata.get("denied") is True
+    assert tool_end.is_error is False
+    assert tool_end.tool_output == "Declined by you"
+    assert not any(e.is_error for e in events)
+
+
+def test_replay_antigravity_permission_edit_fixture() -> None:
+    """Antigravity requested permission for its command; captured workspace edit ran unprompted."""
+    path = (
+        Path(__file__).resolve().parent
+        / "fixtures"
+        / "acp"
+        / "antigravity_permission_edit.jsonl"
+    )
+    records = [
+        json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()
+    ]
+    permission_messages = [
+        record["message"]
+        for record in records
+        if record["direction"] == "incoming"
+        and record["message"].get("method") == "session/request_permission"
+    ]
+    assert len(permission_messages) == 1
+    permission_event = parse_acp_permission_request(
+        permission_messages[0], thread_id="t-edit", run_id="r-edit", request_id="req-edit"
+    )
+    permission = permission_event.metadata["permission"]
+    assert permission["tool_kind"] == "execute"
+    assert permission["title"] == "Get-ChildItem -Force"
+    assert permission["summary"] == "Get-ChildItem -Force"
+    assert [o["option_id"] for o in permission["options"]] == ["allow", "deny"]
+
+    response = next(
+        record["message"]["result"]
+        for record in records
+        if record["direction"] == "outgoing"
+        and record["message"].get("id") == permission_messages[0]["id"]
+    )
+    assert response["outcome"]["optionId"] == "allow"
+
+    events, stop_reasons = _replay_fixture("antigravity_permission_edit.jsonl")
+    assert stop_reasons == ["end_turn"]
+    write_start = next(
+        e
+        for e in events
+        if e.type == AgentEventType.TOOL_START and e.tool_name == "write_file"
+    )
+    assert write_start.metadata["kind"] == "edit"
+    write_end = next(
+        e
+        for e in events
+        if e.type == AgentEventType.TOOL_END and e.tool_name == "write_file"
+    )
+    assert write_end.is_error is False
+    assert (write_end.tool_output or "").startswith("Edited ")
+    command_end = next(
+        e
+        for e in events
+        if e.type == AgentEventType.TOOL_END and e.tool_name == "run_command"
+    )
+    assert "Command exited with code 0." in (command_end.tool_output or "")
+
+
 def test_registry_registers_acp_agent_entries() -> None:
     """Verify AgentRegistry stores ACP configs and validates agent names."""
     registry = AgentRegistry()
@@ -705,3 +865,18 @@ def test_default_opencode_registry_enables_captured_session_resume() -> None:
     assert config is not None
     assert config.capabilities.supports_resume is True
     assert config.capabilities.supports_model_selection is True
+
+
+def test_default_antigravity_registry_uses_verified_command_and_capabilities() -> None:
+    """Antigravity enables only capabilities backed by real captures."""
+    config = create_default_registry().get_acp_config("antigravity")
+    assert config is not None
+    assert config.display_name == "Antigravity CLI"
+    assert config.command == "agy"
+    assert config.args == ["acp", "--process-per-session"]
+    assert config.env == {}
+    assert config.capabilities.supports_streaming is True
+    assert config.capabilities.supports_stop is True
+    assert config.capabilities.supports_approvals is True
+    assert config.capabilities.supports_model_selection is False
+    assert config.capabilities.supports_resume is False

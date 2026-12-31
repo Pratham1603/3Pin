@@ -83,6 +83,8 @@ async def list_agent_status(request: Request) -> list[AgentReadinessStatus]:
                     + (
                         "If needed, run `opencode auth login` in your own terminal."
                         if agent.name == "opencode"
+                        else "If needed, run `agy acp --login` in your own terminal."
+                        if agent.name == "antigravity"
                         else "Follow this agent's own sign-in instructions in your terminal."
                     )
                 ),
