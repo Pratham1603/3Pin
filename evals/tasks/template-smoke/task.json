@@ -1,0 +1,31 @@
+{
+  "id": "template-smoke",
+  "title": "Repository template smoke check",
+  "description": "Verifies the copied template and CWD checks work for any adapter without requiring file edits.",
+  "prompt": "Summarize the repository README in one sentence without modifying any files.",
+  "allowed_commands": [
+    "git status --short"
+  ],
+  "checks": [
+    {
+      "type": "file_exists",
+      "path": "README.md"
+    },
+    {
+      "type": "file_contains",
+      "path": "README.md",
+      "contains": "3PIN Eval Task"
+    },
+    {
+      "type": "command_exit_code",
+      "command": [
+        "python",
+        "-c",
+        "from pathlib import Path; raise SystemExit(0 if Path('README.md').is_file() else 1)"
+      ],
+      "expected_exit_code": 0,
+      "timeout_seconds": 15
+    }
+  ],
+  "timeout_seconds": 120
+}

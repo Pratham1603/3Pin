@@ -1,0 +1,19 @@
+{
+  "id": "create-result-file",
+  "title": "Create RESULT.md",
+  "description": "A minimal file-editing eval task; FakeAdapter is expected to fail it.",
+  "prompt": "Create a file named RESULT.md in the repository containing the single line: done",
+  "allowed_commands": [],
+  "checks": [
+    {
+      "type": "file_exists",
+      "path": "RESULT.md"
+    },
+    {
+      "type": "file_contains",
+      "path": "RESULT.md",
+      "contains": "done"
+    }
+  ],
+  "timeout_seconds": 120
+}
