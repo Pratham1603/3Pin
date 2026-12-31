@@ -12,7 +12,7 @@ from backend.app.agents import (
     FakeAdapter,
 )
 from backend.app.config import Settings
-from backend.app.db.repositories import ThreadRepository
+from backend.app.db.repositories import RunRepository, ThreadRepository
 from backend.app.db.sqlite import SQLiteDatabase
 from backend.app.main import create_app
 from backend.app.models import (
@@ -21,8 +21,13 @@ from backend.app.models import (
     Message,
     MessageRole,
     PendingApproval,
+    RunOutcome,
+    RunRecord,
+    RunToolCall,
+    RunTraceEvent,
     Thread,
     ThreadStatus,
+    TokenUsage,
 )
 
 
@@ -98,6 +103,16 @@ async def test_startup_recovers_threads_left_active_after_restart(tmp_path: Path
         )
     )
     await thread_repo.create(Thread(id="idle-thread"))
+    run_repo = RunRepository(db)
+    await run_repo.save(
+        RunRecord(
+            run_id="stale-run",
+            thread_id=running.id,
+            agent="fake",
+            workspace=".",
+            outcome=RunOutcome.RUNNING,
+        )
+    )
 
     app = create_app(
         Settings(_env_file=None, allowed_workspace_roots=[str(tmp_path)]),
@@ -117,6 +132,119 @@ async def test_startup_recovers_threads_left_active_after_restart(tmp_path: Path
         assert recovered_approval.active_run_id is None
         assert recovered_approval.awaiting_approval is False
         assert recovered_approval.pending_approval is None
+        recovered_run = await run_repo.get("stale-run")
+        assert recovered_run is not None
+        assert recovered_run.outcome == RunOutcome.ERROR
+        assert recovered_run.completed_at is not None
+        assert "restarted" in (recovered_run.error or "").lower()
+
+
+async def test_runs_endpoints_list_detail_export_and_auth_errors(tmp_path: Path) -> None:
+    """Runs API lists summaries, returns full traces, exports JSON, and 404s missing."""
+    app = _build_test_app(tmp_path)
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client,
+    ):
+        created = await client.post(
+            "/threads",
+            json={"title": "Runs API", "agent": "fake", "workspace": str(tmp_path)},
+        )
+        assert created.status_code == 201
+        thread_id = created.json()["id"]
+
+        run = RunRecord(
+            run_id="run-api-1",
+            thread_id=thread_id,
+            agent="fake",
+            workspace=str(tmp_path),
+            prompt="Trace me",
+            duration_ms=120,
+            outcome=RunOutcome.COMPLETED,
+            stop_reason="end_turn",
+            token_usage=TokenUsage(
+                input_tokens=4,
+                output_tokens=2,
+                total_tokens=6,
+                thought_tokens=1,
+            ),
+            events=[
+                RunTraceEvent(seq=1, type=AgentEventType.STATUS, text="working"),
+                RunTraceEvent(
+                    seq=2,
+                    type=AgentEventType.TOOL_START,
+                    tool_name="read_file",
+                    metadata={"tool_call_id": "tc-1", "kind": "read"},
+                ),
+                RunTraceEvent(
+                    seq=3,
+                    type=AgentEventType.TOOL_END,
+                    tool_name="read_file",
+                    tool_output="ok",
+                    metadata={"tool_call_id": "tc-1", "status": "completed"},
+                ),
+                RunTraceEvent(seq=4, type=AgentEventType.DONE),
+            ],
+            tool_calls=[
+                RunToolCall(
+                    tool_call_id="tc-1",
+                    tool_name="read_file",
+                    tool_kind="read",
+                    status="completed",
+                    output="ok",
+                    started_at=RunTraceEvent(seq=1, type=AgentEventType.STATUS).timestamp,
+                    duration_ms=10,
+                )
+            ],
+        )
+        await app.state.run_repo.save(run)
+
+        listed = await client.get("/runs")
+        assert listed.status_code == 200
+        summaries = listed.json()
+        assert len(summaries) == 1
+        summary = summaries[0]
+        assert summary["run_id"] == "run-api-1"
+        assert summary["thread_id"] == thread_id
+        assert summary["agent"] == "fake"
+        assert summary["outcome"] == "completed"
+        assert summary["duration_ms"] == 120
+        assert summary["event_count"] == 4
+        assert summary["tool_call_count"] == 1
+        assert summary["token_usage"]["total_tokens"] == 6
+
+        assert (await client.get("/runs", params={"limit": 1})).json()[0]["run_id"] == "run-api-1"
+        assert (await client.get("/runs", params={"limit": 0})).status_code == 422
+
+        detail = await client.get("/runs/run-api-1")
+        assert detail.status_code == 200
+        detail_json = detail.json()
+        assert detail_json["run_id"] == "run-api-1"
+        assert detail_json["prompt"] == "Trace me"
+        assert [event["type"] for event in detail_json["events"]] == [
+            "status",
+            "tool_start",
+            "tool_end",
+            "done",
+        ]
+        assert detail_json["tool_calls"][0]["tool_name"] == "read_file"
+        assert detail_json["token_usage"]["input_tokens"] == 4
+
+        exported = await client.get("/runs/run-api-1/export")
+        assert exported.status_code == 200
+        assert exported.headers["content-type"].startswith("application/json")
+        assert (
+            exported.headers["content-disposition"]
+            == 'attachment; filename="run-run-api-1.json"'
+        )
+        assert exported.json() == detail_json
+
+        missing = await client.get("/runs/missing-run")
+        assert missing.status_code == 404
+        missing_export = await client.get("/runs/missing-run/export")
+        assert missing_export.status_code == 404
 
 
 async def test_list_agents_and_thread_crud_validation(tmp_path: Path) -> None:

@@ -7,8 +7,12 @@ from backend.app.models import (
     AgentSettings,
     Message,
     MessageRole,
+    RunRecord,
+    RunSummary,
+    RunTraceEvent,
     Thread,
     ThreadStatus,
+    TokenUsage,
 )
 
 
@@ -75,3 +79,60 @@ def test_agent_event_json_round_trip() -> None:
 
     with_id = event.model_copy(update={"id": "e1:42"})
     assert AgentEvent.model_validate_json(with_id.model_dump_json()).id == "e1:42"
+
+
+def test_token_usage_parses_acp_and_snake_case_fields() -> None:
+    """TokenUsage accepts ACP camelCase usage and snake_case mappings."""
+    usage = TokenUsage.from_mapping(
+        {
+            "inputTokens": 100,
+            "outputTokens": 20,
+            "totalTokens": 130,
+            "thoughtTokens": 10,
+            "cachedReadTokens": 25,
+            "cachedWriteTokens": 0,
+        }
+    )
+    assert usage is not None
+    assert usage.input_tokens == 100
+    assert usage.output_tokens == 20
+    assert usage.total_tokens == 130
+    assert usage.thought_tokens == 10
+    assert usage.cached_read_tokens == 25
+    assert usage.cached_write_tokens == 0
+
+    snake = TokenUsage.from_mapping(
+        {"input_tokens": 5, "output_tokens": 7, "total_tokens": 12}
+    )
+    assert snake is not None
+    assert snake.total_tokens == 12
+    derived_total = TokenUsage.from_mapping({"inputTokens": 4, "outputTokens": 6})
+    assert derived_total is not None
+    assert derived_total.total_tokens == 10
+    assert TokenUsage.from_mapping(None) is None
+    assert TokenUsage.from_mapping({}) is None
+    assert TokenUsage.from_mapping({"inputTokens": -1, "outputTokens": True}) is None
+
+
+def test_run_summary_from_record() -> None:
+    """RunSummary reports event/tool counts and token metrics from a run record."""
+    record = RunRecord(
+        run_id="r1",
+        thread_id="t1",
+        agent="fake",
+        workspace=".",
+        prompt="hello",
+        events=[
+            RunTraceEvent(seq=1, type=AgentEventType.STATUS, text="starting"),
+            RunTraceEvent(seq=2, type=AgentEventType.TOOL_START, tool_name="read"),
+        ],
+        token_usage=TokenUsage(input_tokens=3, output_tokens=4, total_tokens=7),
+    )
+    summary = RunSummary.from_record(record)
+    assert summary.run_id == "r1"
+    assert summary.thread_id == "t1"
+    assert summary.outcome.value == "running"
+    assert summary.event_count == 2
+    assert summary.tool_call_count == 0
+    assert summary.token_usage is not None
+    assert summary.token_usage.total_tokens == 7

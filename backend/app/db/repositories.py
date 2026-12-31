@@ -5,6 +5,7 @@ from typing import Any
 
 from backend.app.db.sqlite import SQLiteDatabase
 from backend.app.models.message import Message
+from backend.app.models.run import RunOutcome, RunRecord, RunSummary
 from backend.app.models.thread import (
     AgentSettings,
     PendingApproval,
@@ -196,6 +197,94 @@ class ThreadRepository:
             return updated
 
         return await self.database.call(clear_row, write=True)
+
+
+class RunRepository:
+    """SQLite persistence operations for per-run traces and outcomes."""
+
+    def __init__(self, database: SQLiteDatabase) -> None:
+        self.database = database
+
+    async def save(self, record: RunRecord) -> RunRecord:
+        """Insert or update a run record and return it."""
+        await self.database.call(
+            lambda conn: conn.execute(
+                "INSERT INTO runs(run_id,thread_id,started_at,outcome,payload_json) "
+                "VALUES(?,?,?,?,?) "
+                "ON CONFLICT(run_id) DO UPDATE SET "
+                "thread_id=excluded.thread_id, started_at=excluded.started_at, "
+                "outcome=excluded.outcome, payload_json=excluded.payload_json",
+                (
+                    record.run_id,
+                    record.thread_id,
+                    record.started_at.isoformat(),
+                    record.outcome.value,
+                    record.model_dump_json(),
+                ),
+            ),
+            write=True,
+        )
+        return record
+
+    async def get(self, run_id: str) -> RunRecord | None:
+        """Fetch a run record by ID, or return None if not found."""
+        row = await self.database.call(
+            lambda conn: conn.execute(
+                "SELECT payload_json FROM runs WHERE run_id=?", (run_id,)
+            ).fetchone()
+        )
+        return RunRecord.model_validate_json(row[0]) if row else None
+
+    async def list(self, limit: int = 100) -> list[RunRecord]:
+        """List runs ordered by most recent start time first."""
+        rows = await self.database.call(
+            lambda conn: conn.execute(
+                "SELECT payload_json FROM runs "
+                "ORDER BY started_at DESC, run_id DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        )
+        return [RunRecord.model_validate_json(row[0]) for row in rows]
+
+    async def list_summaries(self, limit: int = 100) -> list[RunSummary]:
+        """List compact run summaries ordered by most recent start time first."""
+        return [RunSummary.from_record(record) for record in await self.list(limit=limit)]
+
+    async def delete_by_thread(self, thread_id: str) -> int:
+        """Delete all run records belonging to one thread."""
+        return await self.database.call(
+            lambda conn: conn.execute(
+                "DELETE FROM runs WHERE thread_id=?", (thread_id,)
+            ).rowcount,
+            write=True,
+        )
+
+    async def recover_interrupted_runs(self) -> list[str]:
+        """Mark runs left active after a backend restart as errors."""
+        rows = await self.database.call(
+            lambda conn: conn.execute(
+                "SELECT payload_json FROM runs WHERE outcome=?",
+                (RunOutcome.RUNNING.value,),
+            ).fetchall()
+        )
+        recovered: list[str] = []
+        for row in rows:
+            record = RunRecord.model_validate_json(row[0])
+            completed_at = utc_now()
+            duration_ms = max(
+                0, int((completed_at - record.started_at).total_seconds() * 1000)
+            )
+            updated = record.model_copy(
+                update={
+                    "outcome": RunOutcome.ERROR,
+                    "completed_at": completed_at,
+                    "duration_ms": max(record.duration_ms, duration_ms),
+                    "error": "Backend restarted while this run was active.",
+                }
+            )
+            await self.save(updated)
+            recovered.append(record.run_id)
+        return recovered
 
 
 class MessageRepository:

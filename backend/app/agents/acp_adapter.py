@@ -6,7 +6,7 @@ import shutil
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, Protocol
 from uuid import uuid4
 
 from acp import (
@@ -48,6 +48,26 @@ class PermissionNotFoundError(LookupError):
 
 class PermissionAlreadyResolvedError(RuntimeError):
     """Raised when an approval request_id has already been answered or expired."""
+
+
+@dataclass(frozen=True)
+class PermissionPolicyDecision:
+    """Automatic one-time decision returned by an internal permission policy."""
+
+    decision: Literal["approve", "decline"]
+    reason: str = ""
+
+
+class PermissionPolicy(Protocol):
+    """Internal opt-in policy used by the eval harness for one-time decisions."""
+
+    def evaluate(
+        self,
+        tool_call: Any,
+        payload: dict[str, Any],
+        workspace: str,
+    ) -> PermissionPolicyDecision:
+        """Decide independently for one permission request; never persistent."""
 
 
 class AcpAgentConfig(BaseModel):
@@ -158,6 +178,20 @@ def _format_in_progress_text(progress: ToolCallProgress) -> str:
         if isinstance(progress.raw_input.get("command"), str):
             return f"{title}: {progress.raw_input['command']}"
     return title
+
+
+def _extract_usage_metadata(response: Any) -> dict[str, Any]:
+    """Serialize optional ACP PromptResponse usage into DONE event metadata."""
+    usage = getattr(response, "usage", None)
+    if usage is None:
+        return {}
+    if hasattr(usage, "model_dump"):
+        data = usage.model_dump(by_alias=True, exclude_none=True)
+    elif isinstance(usage, dict):
+        data = dict(usage)
+    else:
+        return {}
+    return {"usage": data} if data else {}
 
 
 def map_acp_update_to_events(
@@ -317,7 +351,7 @@ def _extract_file_paths(tool_call: Any) -> list[str]:
 
     raw_input = getattr(tool_call, "raw_input", None)
     if isinstance(raw_input, dict):
-        for key in ("filePath", "path", "file", "targetFile"):
+        for key in ("filePath", "filepath", "Path", "path", "file", "targetFile"):
             _add(raw_input.get(key))
         files = raw_input.get("files")
         if isinstance(files, list):
@@ -350,7 +384,13 @@ def build_permission_request_payload(
     )
     file_paths = _extract_file_paths(tool_call)
     raw_input = getattr(tool_call, "raw_input", None)
-    command = raw_input.get("command") if isinstance(raw_input, dict) else None
+    command: str | None = None
+    if isinstance(raw_input, dict):
+        for key in ("command", "CommandLine"):
+            candidate = raw_input.get(key)
+            if isinstance(candidate, str) and candidate.strip():
+                command = candidate
+                break
 
     if isinstance(command, str) and command.strip():
         summary = command
@@ -458,18 +498,22 @@ class _AdapterAcpClient(Client):
         *,
         thread_id: str,
         run_id: str,
+        workspace: str,
         supports_approvals: bool,
         approval_timeout_seconds: float,
         pending_permissions: dict[str, _PendingPermission],
         resolved_permission_ids: set[str],
+        permission_policy: PermissionPolicy | None = None,
     ) -> None:
         self._queue = queue
         self._thread_id = thread_id
         self._run_id = run_id
+        self._workspace = workspace
         self._supports_approvals = supports_approvals
         self._approval_timeout_seconds = approval_timeout_seconds
         self._pending_permissions = pending_permissions
         self._resolved_permission_ids = resolved_permission_ids
+        self._permission_policy = permission_policy
         self._rejected_tool_call_ids: set[str] = set()
 
     def on_connect(self, conn: Any) -> None:
@@ -497,6 +541,71 @@ class _AdapterAcpClient(Client):
         )
         title = payload["title"]
         tool_call_id = payload["tool_call_id"]
+
+        if self._permission_policy is not None:
+            await self._queue.put(
+                AgentEvent(
+                    thread_id=self._thread_id,
+                    run_id=self._run_id,
+                    type=AgentEventType.PERMISSION_REQUEST,
+                    tool_name=title,
+                    text=payload["summary"],
+                    metadata={"permission": payload, "eval_policy": True},
+                )
+            )
+            try:
+                policy_decision = self._permission_policy.evaluate(
+                    tool_call, payload, self._workspace
+                )
+                decision = policy_decision.decision
+                reason = policy_decision.reason
+            except Exception as exc:
+                decision = "decline"
+                reason = f"permission policy error: {exc}"
+            if decision not in ("approve", "decline"):
+                decision = "decline"
+                reason = "invalid permission policy decision"
+
+            if decision == "approve":
+                await self._queue.put(
+                    AgentEvent(
+                        thread_id=self._thread_id,
+                        run_id=self._run_id,
+                        type=AgentEventType.STATUS,
+                        text=f"Eval policy approved once: {payload['summary']}",
+                        metadata={
+                            "request_id": request_id,
+                            "decision": "approve",
+                            "policy": "eval",
+                            "reason": reason,
+                            "tool_call_id": tool_call_id,
+                        },
+                    )
+                )
+                return RequestPermissionResponse(
+                    outcome=AllowedOutcome(option_id=allow_once_id)
+                )
+
+            if isinstance(tool_call_id, str) and tool_call_id:
+                self._rejected_tool_call_ids.add(tool_call_id)
+            await self._queue.put(
+                AgentEvent(
+                    thread_id=self._thread_id,
+                    run_id=self._run_id,
+                    type=AgentEventType.STATUS,
+                    text=f"Eval policy denied: {payload['summary']}",
+                    metadata={
+                        "request_id": request_id,
+                        "decision": "decline",
+                        "policy": "eval",
+                        "reason": reason,
+                        "tool_call_id": tool_call_id,
+                    },
+                )
+            )
+            return RequestPermissionResponse(
+                outcome=AllowedOutcome(option_id=reject_once_id)
+            )
 
         if not self._supports_approvals:
             if isinstance(tool_call_id, str) and tool_call_id:
@@ -655,8 +764,14 @@ class _AdapterAcpClient(Client):
 class AcpAdapter(AgentAdapter):
     """Generic Agent Client Protocol (ACP) adapter driven purely by AcpAgentConfig."""
 
-    def __init__(self, config: AcpAgentConfig) -> None:
+    def __init__(
+        self,
+        config: AcpAgentConfig,
+        *,
+        permission_policy: PermissionPolicy | None = None,
+    ) -> None:
         self._config = config
+        self._permission_policy = permission_policy
         self.name = config.id
         self.display_name = config.display_name
         self.capabilities = config.capabilities
@@ -739,6 +854,7 @@ class AcpAdapter(AgentAdapter):
             queue,
             thread_id="model-options",
             run_id=uuid4().hex,
+            workspace=workspace,
             supports_approvals=self.capabilities.supports_approvals,
             approval_timeout_seconds=self._config.approval_timeout_seconds,
             pending_permissions={},
@@ -834,10 +950,12 @@ class AcpAdapter(AgentAdapter):
                 self._queue,
                 thread_id=thread_id,
                 run_id=run_id,
+                workspace=workspace,
                 supports_approvals=self.capabilities.supports_approvals,
                 approval_timeout_seconds=self._config.approval_timeout_seconds,
                 pending_permissions=self._pending_permissions,
                 resolved_permission_ids=self._resolved_permission_ids,
+                permission_policy=self._permission_policy,
             )
             proc_env = build_agent_env(self._config.env)
 
@@ -966,6 +1084,7 @@ class AcpAdapter(AgentAdapter):
                     timeout=float(settings.timeout_seconds),
                 )
 
+                usage_metadata = _extract_usage_metadata(response)
                 if response.stop_reason == "cancelled":
                     await self._queue.put(
                         AgentEvent(
@@ -980,7 +1099,10 @@ class AcpAdapter(AgentAdapter):
                             thread_id=thread_id,
                             run_id=run_id,
                             type=AgentEventType.DONE,
-                            metadata={"stop_reason": response.stop_reason},
+                            metadata={
+                                "stop_reason": response.stop_reason,
+                                **usage_metadata,
+                            },
                         )
                     )
                 elif response.stop_reason == "refusal":
@@ -999,7 +1121,10 @@ class AcpAdapter(AgentAdapter):
                             run_id=run_id,
                             type=AgentEventType.DONE,
                             is_error=True,
-                            metadata={"stop_reason": response.stop_reason},
+                            metadata={
+                                "stop_reason": response.stop_reason,
+                                **usage_metadata,
+                            },
                         )
                     )
                 else:
@@ -1008,7 +1133,10 @@ class AcpAdapter(AgentAdapter):
                             thread_id=thread_id,
                             run_id=run_id,
                             type=AgentEventType.DONE,
-                            metadata={"stop_reason": response.stop_reason},
+                            metadata={
+                                "stop_reason": response.stop_reason,
+                                **usage_metadata,
+                            },
                         )
                     )
         except asyncio.CancelledError:

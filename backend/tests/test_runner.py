@@ -12,13 +12,14 @@ from backend.app.agents import (
     FakeAdapter,
 )
 from backend.app.config import Settings
-from backend.app.db.repositories import MessageRepository, ThreadRepository
+from backend.app.db.repositories import MessageRepository, RunRepository, ThreadRepository
 from backend.app.db.sqlite import SQLiteDatabase, SQLiteEventStore
 from backend.app.models import (
     AgentEvent,
     AgentEventType,
     AgentSettings,
     MessageRole,
+    RunOutcome,
     Thread,
     ThreadStatus,
 )
@@ -55,6 +56,74 @@ class _SessionIdFakeAdapter(FakeAdapter):
     @property
     def agent_session_id(self) -> str:
         return "fake-session-123"
+
+
+class _UsageToolAdapter(AgentAdapter):
+    name = "usage-tool-fake"
+    display_name = "Usage Tool Fake"
+    capabilities = AgentCapabilities(supports_streaming=True, supports_stop=True)
+
+    async def start(
+        self,
+        prompt: str,
+        workspace: str,
+        settings: AgentSettings,
+        *,
+        agent_session_id: str | None = None,
+        thread_id: str = "default",
+        run_id: str = "default",
+    ) -> None:
+        self._thread_id = thread_id
+        self._run_id = run_id
+
+    async def stream_events(self) -> AsyncIterator[AgentEvent]:
+        yield AgentEvent(
+            thread_id=self._thread_id,
+            run_id=self._run_id,
+            type=AgentEventType.STATUS,
+            text="Starting traced run",
+        )
+        yield AgentEvent(
+            thread_id=self._thread_id,
+            run_id=self._run_id,
+            type=AgentEventType.TOOL_START,
+            tool_name="read_file",
+            tool_input={"path": "README.md"},
+            text="Read README.md",
+            metadata={"tool_call_id": "tc-usage", "kind": "read", "status": "in_progress"},
+        )
+        await asyncio.sleep(0.03)
+        yield AgentEvent(
+            thread_id=self._thread_id,
+            run_id=self._run_id,
+            type=AgentEventType.TOOL_END,
+            tool_name="read_file",
+            tool_output="Read README.md successfully.",
+            metadata={"tool_call_id": "tc-usage", "status": "completed"},
+        )
+        yield AgentEvent(
+            thread_id=self._thread_id,
+            run_id=self._run_id,
+            type=AgentEventType.TEXT,
+            text="Finished traced work.",
+        )
+        yield AgentEvent(
+            thread_id=self._thread_id,
+            run_id=self._run_id,
+            type=AgentEventType.DONE,
+            metadata={
+                "stop_reason": "end_turn",
+                "usage": {
+                    "inputTokens": 11,
+                    "outputTokens": 7,
+                    "totalTokens": 18,
+                    "thoughtTokens": 3,
+                },
+            },
+        )
+
+    async def stop(self) -> None:
+        return None
 
 
 class _CrashingAdapter(AgentAdapter):
@@ -98,6 +167,7 @@ async def _make_runner(
     thread_repo = ThreadRepository(database)
     message_repo = MessageRepository(database)
     event_store = SQLiteEventStore(database)
+    run_repo = RunRepository(database)
     registry = AgentRegistry()
     registry.register(FakeAdapter)
     for cls in extra_adapters or []:
@@ -107,6 +177,7 @@ async def _make_runner(
         thread_repo=thread_repo,
         message_repo=message_repo,
         event_store=event_store,
+        run_repo=run_repo,
         registry=registry,
         settings=settings,
     )
@@ -174,6 +245,72 @@ async def test_runner_streams_events_and_persists_assistant_message(tmp_path: Pa
     assert await runner.list_events(thread.id, after=events[-1].id) == []
 
 
+async def test_runner_persists_run_trace_tool_calls_and_token_usage(tmp_path: Path) -> None:
+    """Completed runs persist trace events, derived tool latency, and token usage."""
+    runner, thread_repo, _ = await _make_runner(
+        tmp_path, extra_adapters=[_UsageToolAdapter]
+    )
+    thread = await thread_repo.create(
+        Thread(id="t-traced", agent="usage-tool-fake", workspace=str(tmp_path))
+    )
+
+    run_id = await runner.start_run(thread.id, "Trace this run")
+    await runner.wait_for_run(thread.id, timeout=5.0)
+
+    run_repo = RunRepository(SQLiteDatabase(tmp_path / "runner-test.sqlite3"))
+    record = await run_repo.get(run_id)
+    assert record is not None
+    assert record.thread_id == thread.id
+    assert record.agent == "usage-tool-fake"
+    assert record.workspace == str(tmp_path.resolve())
+    assert record.prompt == "Trace this run"
+    assert record.outcome == RunOutcome.COMPLETED
+    assert record.completed_at is not None
+    assert record.completed_at >= record.started_at
+    assert record.duration_ms >= 0
+    assert record.stop_reason == "end_turn"
+    assert record.error is None
+
+    assert [event.seq for event in record.events] == list(
+        range(1, len(record.events) + 1)
+    )
+    assert [event.type for event in record.events] == [
+        AgentEventType.STATUS,
+        AgentEventType.TOOL_START,
+        AgentEventType.TOOL_END,
+        AgentEventType.TEXT,
+        AgentEventType.DONE,
+    ]
+    elapsed = [event.elapsed_ms for event in record.events]
+    assert elapsed == sorted(elapsed)
+    assert all(event.timestamp.tzinfo is not None for event in record.events)
+    assert record.events[-1].metadata["stop_reason"] == "end_turn"
+    assert record.events[-1].metadata["usage"]["inputTokens"] == 11
+
+    assert len(record.tool_calls) == 1
+    tool_call = record.tool_calls[0]
+    assert tool_call.tool_call_id == "tc-usage"
+    assert tool_call.tool_name == "read_file"
+    assert tool_call.tool_kind == "read"
+    assert tool_call.status == "completed"
+    assert tool_call.input == {"path": "README.md"}
+    assert tool_call.output == "Read README.md successfully."
+    assert tool_call.started_at <= tool_call.ended_at
+    assert tool_call.duration_ms is not None and tool_call.duration_ms >= 0
+
+    assert record.token_usage is not None
+    assert record.token_usage.input_tokens == 11
+    assert record.token_usage.output_tokens == 7
+    assert record.token_usage.total_tokens == 18
+    assert record.token_usage.thought_tokens == 3
+
+    summaries = await run_repo.list_summaries()
+    assert [summary.run_id for summary in summaries] == [run_id]
+    assert summaries[0].event_count == len(record.events)
+    assert summaries[0].tool_call_count == 1
+    assert summaries[0].outcome == RunOutcome.COMPLETED
+
+
 async def test_runner_persists_adapter_session_id(tmp_path: Path) -> None:
     """A returned adapter session ID is saved on its thread after the run."""
     runner, thread_repo, _ = await _make_runner(
@@ -217,7 +354,7 @@ async def test_runner_stop_cleanly_ends_run(tmp_path: Path) -> None:
         Thread(id="t-stop", agent="slow-fake", workspace=str(tmp_path))
     )
 
-    await runner.start_run(thread.id, "Long run")
+    run_id = await runner.start_run(thread.id, "Long run")
     await asyncio.sleep(0.25)
     stopped = await runner.stop_run(thread.id)
 
@@ -229,6 +366,14 @@ async def test_runner_stop_cleanly_ends_run(tmp_path: Path) -> None:
     assert events[-1].type == AgentEventType.DONE
     assert events[-1].metadata.get("stop_reason") == "stopped"
 
+    record = await RunRepository(SQLiteDatabase(tmp_path / "runner-test.sqlite3")).get(
+        run_id
+    )
+    assert record is not None
+    assert record.outcome == RunOutcome.STOPPED
+    assert record.stop_reason == "stopped"
+    assert record.completed_at is not None
+
 
 async def test_runner_crashing_adapter_sets_error_status(tmp_path: Path) -> None:
     """Verify an adapter crash emits error+done and sets thread status to error."""
@@ -237,7 +382,7 @@ async def test_runner_crashing_adapter_sets_error_status(tmp_path: Path) -> None
         Thread(id="t-crash", agent="crash-fake", workspace=str(tmp_path))
     )
 
-    await runner.start_run(thread.id, "Crash please")
+    run_id = await runner.start_run(thread.id, "Crash please")
     await runner.wait_for_run(thread.id, timeout=5.0)
 
     updated = await thread_repo.get(thread.id)
@@ -254,6 +399,14 @@ async def test_runner_crashing_adapter_sets_error_status(tmp_path: Path) -> None
     ]
     assert events[-1].is_error is True
 
+    record = await RunRepository(SQLiteDatabase(tmp_path / "runner-test.sqlite3")).get(
+        run_id
+    )
+    assert record is not None
+    assert record.outcome == RunOutcome.ERROR
+    assert "Simulated adapter crash" in (record.error or "")
+    assert record.events[-1].type == AgentEventType.DONE
+
 
 async def test_runner_timeout_sets_error_status(tmp_path: Path) -> None:
     """Verify runner timeout stops the adapter and marks thread error."""
@@ -267,7 +420,7 @@ async def test_runner_timeout_sets_error_status(tmp_path: Path) -> None:
         )
     )
 
-    await runner.start_run(thread.id, "Hang")
+    run_id = await runner.start_run(thread.id, "Hang")
     await runner.wait_for_run(thread.id, timeout=5.0)
 
     updated = await thread_repo.get(thread.id)
@@ -279,6 +432,14 @@ async def test_runner_timeout_sets_error_status(tmp_path: Path) -> None:
     assert any(e.type == AgentEventType.ERROR for e in events)
     assert events[-1].type == AgentEventType.DONE
     assert events[-1].is_error is True
+
+    record = await RunRepository(SQLiteDatabase(tmp_path / "runner-test.sqlite3")).get(
+        run_id
+    )
+    assert record is not None
+    assert record.outcome == RunOutcome.ERROR
+    assert "timed out" in (record.error or "").lower()
+    assert record.stop_reason == "timeout"
 
 
 class _BurstThoughtAndTextAdapter(AgentAdapter):
@@ -386,6 +547,7 @@ async def test_runner_sequential_approvals_double_answer_and_stop(tmp_path: Path
     thread_repo = ThreadRepository(database)
     message_repo = MessageRepository(database)
     event_store = SQLiteEventStore(database)
+    run_repo = RunRepository(database)
     registry = AgentRegistry()
     registry.register_acp(
         AcpAgentConfig(
@@ -402,6 +564,7 @@ async def test_runner_sequential_approvals_double_answer_and_stop(tmp_path: Path
         thread_repo=thread_repo,
         message_repo=message_repo,
         event_store=event_store,
+        run_repo=run_repo,
         registry=registry,
         settings=settings,
     )

@@ -10,7 +10,7 @@ from backend.app.models.events import AgentEvent
 
 T = TypeVar("T")
 EVENT_RETENTION = 5000
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 
 class SQLiteDatabase:
@@ -58,6 +58,17 @@ class SQLiteDatabase:
                         payload_json TEXT NOT NULL,
                         PRIMARY KEY(thread_id, seq)
                     );
+                    CREATE TABLE IF NOT EXISTS runs (
+                        run_id TEXT PRIMARY KEY,
+                        thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+                        started_at TEXT NOT NULL,
+                        outcome TEXT NOT NULL,
+                        payload_json TEXT NOT NULL
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_runs_started
+                        ON runs(started_at DESC, run_id DESC);
+                    CREATE INDEX IF NOT EXISTS idx_runs_thread_started
+                        ON runs(thread_id, started_at DESC, run_id DESC);
                     """
                 )
                 conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")

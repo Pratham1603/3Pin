@@ -28,7 +28,7 @@ def render_sidebar(
     """Render the 3PIN sidebar with thread management and thread settings."""
     with st.sidebar:
         st.title("3PIN")
-
+        current_page = st.session_state.get("current_page", "threads")
         agent_names = [a["name"] for a in agents] or ["fake"]
         agent_labels = {a["name"]: a.get("display_name", a["name"]) for a in agents}
 
@@ -45,11 +45,32 @@ def render_sidebar(
                     workspace=default_workspace,
                 )
                 st.session_state.selected_thread_id = created["id"]
+                st.session_state.current_page = "threads"
                 st.session_state.ui_error = None
                 reset_stream_state()
                 st.rerun()
             except ApiClientError as exc:
                 st.session_state.ui_error = exc.message
+
+        nav_threads, nav_runs = st.columns(2)
+        with nav_threads:
+            if st.button(
+                "Threads",
+                key="nav_threads",
+                type="primary" if current_page == "threads" else "secondary",
+                use_container_width=True,
+            ):
+                st.session_state.current_page = "threads"
+                st.rerun()
+        with nav_runs:
+            if st.button(
+                "Runs",
+                key="nav_runs",
+                type="primary" if current_page == "runs" else "secondary",
+                use_container_width=True,
+            ):
+                st.session_state.current_page = "runs"
+                st.rerun()
 
         st.subheader("Threads")
         thread_search = st.text_input(
@@ -79,8 +100,9 @@ def render_sidebar(
                     type="primary" if is_selected else "secondary",
                     use_container_width=True,
                 ):
-                    if not is_selected:
+                    if not is_selected or current_page != "threads":
                         st.session_state.selected_thread_id = tid
+                        st.session_state.current_page = "threads"
                         st.session_state.ui_error = None
                         reset_stream_state()
                         st.rerun()

@@ -2,7 +2,11 @@ import asyncio
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from backend.app.db.repositories import MessageRepository, ThreadRepository
+from backend.app.db.repositories import (
+    MessageRepository,
+    RunRepository,
+    ThreadRepository,
+)
 from backend.app.db.sqlite import EVENT_RETENTION, SQLiteDatabase, SQLiteEventStore
 from backend.app.models import (
     AgentEvent,
@@ -10,8 +14,12 @@ from backend.app.models import (
     AgentSettings,
     Message,
     MessageRole,
+    RunOutcome,
+    RunRecord,
+    RunTraceEvent,
     Thread,
     ThreadStatus,
+    TokenUsage,
 )
 
 
@@ -163,6 +171,79 @@ async def test_thread_repository_recovers_running_and_awaiting_threads(
     await database.close()
 
 
+async def test_run_repository_crud_ordering_cascade_and_recovery(tmp_path: Path) -> None:
+    """Run traces persist, list newest first, cascade on thread delete, and recover."""
+    database = await _make_database(tmp_path)
+    threads = ThreadRepository(database)
+    runs = RunRepository(database)
+    await threads.create(Thread(id="t1"))
+    await threads.create(Thread(id="t2"))
+
+    base = datetime(2026, 12, 8, 10, 0, tzinfo=timezone.utc)
+    first = RunRecord(
+        run_id="r1",
+        thread_id="t1",
+        agent="fake",
+        workspace=".",
+        started_at=base,
+        completed_at=base + timedelta(milliseconds=250),
+        duration_ms=250,
+        outcome=RunOutcome.COMPLETED,
+        token_usage=TokenUsage(input_tokens=1, output_tokens=2, total_tokens=3),
+        events=[
+            RunTraceEvent(seq=1, type=AgentEventType.STATUS, text="working"),
+            RunTraceEvent(
+                seq=2,
+                type=AgentEventType.TOOL_START,
+                tool_name="read_file",
+                metadata={"tool_call_id": "tc1"},
+            ),
+            RunTraceEvent(
+                seq=3,
+                type=AgentEventType.TOOL_END,
+                tool_name="read_file",
+                metadata={"tool_call_id": "tc1", "status": "completed"},
+            ),
+        ],
+    )
+    second = RunRecord(
+        run_id="r2",
+        thread_id="t2",
+        agent="fake",
+        workspace=".",
+        started_at=base + timedelta(minutes=1),
+        outcome=RunOutcome.RUNNING,
+    )
+    await runs.save(first)
+    await runs.save(second)
+    saved = await runs.get("r1")
+    assert saved is not None
+    assert saved.outcome == RunOutcome.COMPLETED
+    assert saved.token_usage is not None
+    assert saved.token_usage.total_tokens == 3
+    assert saved.events[0].text == "working"
+
+    listed = await runs.list()
+    assert [record.run_id for record in listed] == ["r2", "r1"]
+    summaries = await runs.list_summaries(limit=1)
+    assert [summary.run_id for summary in summaries] == ["r2"]
+
+    recovered = await runs.recover_interrupted_runs()
+    assert recovered == ["r2"]
+    recovered_record = await runs.get("r2")
+    assert recovered_record is not None
+    assert recovered_record.outcome == RunOutcome.ERROR
+    assert recovered_record.completed_at is not None
+    assert "restarted" in (recovered_record.error or "").lower()
+
+    assert await runs.delete_by_thread("t1") == 1
+    assert await runs.get("r1") is None
+    await runs.save(first.model_copy(update={"thread_id": "t1"}))
+    assert await threads.delete("t1") is True
+    assert await runs.get("r1") is None
+    await database.close()
+
+
 async def test_message_repository_append_and_list_chronological(tmp_path: Path) -> None:
     """Verify messages are appended, isolated by thread, and ordered chronologically."""
     database = await _make_database(tmp_path)
@@ -232,6 +313,13 @@ async def test_repositories_delete_thread_cascades_messages_and_events(
     await events.append(
         AgentEvent(thread_id="t2", run_id="r2", type=AgentEventType.STATUS, text="yo")
     )
+    runs = RunRepository(database)
+    await runs.save(
+        RunRecord(run_id="r1", thread_id="t1", agent="fake", workspace=".")
+    )
+    await runs.save(
+        RunRecord(run_id="r2", thread_id="t2", agent="fake", workspace=".")
+    )
 
     assert await messages.delete_by_thread("t1") == 1
     assert await threads.delete("t1") is True
@@ -240,6 +328,8 @@ async def test_repositories_delete_thread_cascades_messages_and_events(
     assert await threads.get("t2") is not None
     assert await messages.list_by_thread("t1") == []
     assert await events.read("t1") == []
+    assert await runs.get("r1") is None
+    assert await runs.get("r2") is not None
     assert [message.content for message in await messages.list_by_thread("t2")] == [
         "two"
     ]

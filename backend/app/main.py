@@ -13,10 +13,11 @@ from backend.app.api.config import router as config_router
 from backend.app.api.diff import router as diff_router
 from backend.app.api.events import router as events_router
 from backend.app.api.health import router as health_router
+from backend.app.api.runs import router as runs_router
 from backend.app.api.threads import router as threads_router
 from backend.app.config import Settings, get_settings
 from backend.app.config_store import find_broad_workspace_roots
-from backend.app.db.repositories import MessageRepository, ThreadRepository
+from backend.app.db.repositories import MessageRepository, RunRepository, ThreadRepository
 from backend.app.db.sqlite import SQLiteDatabase, SQLiteEventStore
 from backend.app.services import AgentRunner
 
@@ -52,16 +53,21 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         app.state.message_repo = MessageRepository(database)
     if not hasattr(app.state, "event_store"):
         app.state.event_store = SQLiteEventStore(database)
+    if not hasattr(app.state, "run_repo"):
+        app.state.run_repo = RunRepository(database)
     if not hasattr(app.state, "agent_runner"):
         app.state.agent_runner = AgentRunner(
             thread_repo=app.state.thread_repo,
             message_repo=app.state.message_repo,
             event_store=app.state.event_store,
+            run_repo=app.state.run_repo,
             registry=registry,
             settings=settings,
         )
     for thread_id in await app.state.thread_repo.recover_interrupted_runs():
         logger.warning("Marked interrupted thread %s as stopped after backend restart", thread_id)
+    for run_id in await app.state.run_repo.recover_interrupted_runs():
+        logger.warning("Marked interrupted run %s as error after backend restart", run_id)
     try:
         yield
     finally:
@@ -105,6 +111,7 @@ def create_app(
     app.include_router(threads_router, dependencies=auth_deps)
     app.include_router(events_router, dependencies=auth_deps)
     app.include_router(diff_router, dependencies=auth_deps)
+    app.include_router(runs_router, dependencies=auth_deps)
     return app
 
 

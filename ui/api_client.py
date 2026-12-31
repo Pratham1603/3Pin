@@ -73,14 +73,14 @@ class ThreePinClient:
             return detail or "Backend storage or Git is unavailable."
         return detail or f"Server returned HTTP {code}."
 
-    def _request(
+    def _send_request(
         self,
         method: str,
         path: str,
         *,
         json_body: dict[str, Any] | None = None,
         params: dict[str, Any] | None = None,
-    ) -> Any:
+    ) -> httpx.Response:
         """Execute an HTTP request and map transport/HTTP failures to ApiClientError."""
         headers = (
             {"Authorization": f"Bearer {self.api_token}"} if self.api_token else None
@@ -105,10 +105,22 @@ class ThreePinClient:
                 self._extract_error_message(response),
                 status_code=response.status_code,
             )
+        return response
 
+    def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        json_body: dict[str, Any] | None = None,
+        params: dict[str, Any] | None = None,
+    ) -> Any:
+        """Execute an HTTP request and return decoded JSON (or None for 204)."""
+        response = self._send_request(
+            method, path, json_body=json_body, params=params
+        )
         if response.status_code == 204:
             return None
-
         return response.json()
 
     def health(self) -> dict[str, Any]:
@@ -170,6 +182,19 @@ class ThreePinClient:
     def get_thread(self, thread_id: str) -> dict[str, Any]:
         """Fetch thread details and persisted messages via GET /threads/{id}."""
         return dict(self._request("GET", f"/threads/{thread_id}"))
+
+    def list_runs(self, *, limit: int = 100) -> list[dict[str, Any]]:
+        """Fetch recent run summaries via GET /runs."""
+        return list(self._request("GET", "/runs", params={"limit": limit}))
+
+    def get_run(self, run_id: str) -> dict[str, Any]:
+        """Fetch one complete run trace via GET /runs/{id}."""
+        return dict(self._request("GET", f"/runs/{run_id}"))
+
+    def export_run(self, run_id: str) -> str:
+        """Fetch one run trace as downloadable JSON text via GET /runs/{id}/export."""
+        response = self._send_request("GET", f"/runs/{run_id}/export")
+        return response.text
 
     def get_model_options(self, thread_id: str) -> list[dict[str, str]]:
         """Fetch model choices reported by the thread's agent."""

@@ -19,7 +19,8 @@ from backend.app.agents import (
     parse_acp_permission_request,
     resolve_command,
 )
-from backend.app.models import AgentEventType, AgentSettings
+from backend.app.agents.acp_adapter import _extract_usage_metadata
+from backend.app.models import AgentEventType, AgentSettings, TokenUsage
 
 FAKE_ACP_SCRIPT = str(Path(__file__).resolve().parent / "fixtures" / "fake_acp_agent.py")
 
@@ -880,3 +881,37 @@ def test_default_antigravity_registry_uses_verified_command_and_capabilities() -
     assert config.capabilities.supports_approvals is True
     assert config.capabilities.supports_model_selection is False
     assert config.capabilities.supports_resume is False
+
+def test_extract_usage_metadata_from_captured_prompt_response() -> None:
+    """ACP PromptResponse usage is serialized into DONE metadata and parsed as TokenUsage."""
+    from acp import PromptResponse
+
+    path = (
+        Path(__file__).resolve().parent
+        / "fixtures"
+        / "acp"
+        / "antigravity_text.jsonl"
+    )
+    records = [
+        json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()
+    ]
+    result = next(
+        record["message"]["result"]
+        for record in records
+        if record["direction"] == "incoming"
+        and isinstance(record["message"].get("result"), dict)
+        and "usage" in record["message"]["result"]
+    )
+    response = PromptResponse.model_validate(result)
+    metadata = _extract_usage_metadata(response)
+    assert metadata["usage"]["inputTokens"] == 9595
+    assert metadata["usage"]["outputTokens"] == 24
+    assert metadata["usage"]["totalTokens"] == 9619
+    usage = TokenUsage.from_mapping(metadata["usage"])
+    assert usage is not None
+    assert usage.input_tokens == 9595
+    assert usage.output_tokens == 24
+    assert usage.total_tokens == 9619
+    assert usage.thought_tokens == 21
+    assert usage.cached_read_tokens == 0
+    assert _extract_usage_metadata(object()) == {}

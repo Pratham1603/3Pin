@@ -7,7 +7,7 @@ import pytest
 
 from backend.app.agents import AgentAdapter, AgentCapabilities, AgentRegistry, FakeAdapter
 from backend.app.config import Settings
-from backend.app.db.repositories import MessageRepository, ThreadRepository
+from backend.app.db.repositories import MessageRepository, RunRepository, ThreadRepository
 from backend.app.db.sqlite import SQLiteDatabase, SQLiteEventStore
 from backend.app.models import (
     AgentEvent,
@@ -70,6 +70,7 @@ async def test_sqlite_runner_streaming_cursor_stop_double_start_and_crash(
     thread_repo = ThreadRepository(database)
     message_repo = MessageRepository(database)
     event_store = SQLiteEventStore(database)
+    run_repo = RunRepository(database)
     registry = AgentRegistry()
     registry.register(FakeAdapter)
     registry.register(_SlowLiveFakeAdapter)
@@ -79,6 +80,7 @@ async def test_sqlite_runner_streaming_cursor_stop_double_start_and_crash(
         thread_repo=thread_repo,
         message_repo=message_repo,
         event_store=event_store,
+        run_repo=run_repo,
         registry=registry,
         settings=settings,
     )

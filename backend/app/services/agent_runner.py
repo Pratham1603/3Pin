@@ -1,6 +1,7 @@
 import asyncio
 import contextlib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from time import perf_counter
 from typing import Literal
 from uuid import uuid4
 
@@ -13,16 +14,22 @@ from backend.app.agents.base import AgentAdapter
 from backend.app.agents.registry import AgentRegistry
 from backend.app.config import Settings
 from backend.app.db.sqlite import SQLiteEventStore
-from backend.app.db.repositories import MessageRepository, ThreadRepository
+from backend.app.db.repositories import MessageRepository, RunRepository, ThreadRepository
 from backend.app.models import (
     AgentEvent,
     AgentEventType,
     Message,
     MessageRole,
     PendingApproval,
+    RunOutcome,
+    RunRecord,
+    RunTraceEvent,
     Thread,
     ThreadStatus,
+    TokenUsage,
 )
+from backend.app.models.thread import utc_now
+from backend.app.services.run_traces import derive_tool_calls
 from backend.app.services.workspace import validate_workspace
 
 
@@ -49,6 +56,10 @@ class _ActiveRun:
     run_id: str
     adapter: AgentAdapter
     task: asyncio.Task[None]
+    record: RunRecord
+    started_monotonic: float = field(default_factory=perf_counter)
+    trace_events: list[RunTraceEvent] = field(default_factory=list)
+    trace_seq: int = 0
     stop_requested: bool = False
     pending_request_id: str | None = None
 
@@ -62,6 +73,7 @@ class AgentRunner:
         thread_repo: ThreadRepository,
         message_repo: MessageRepository,
         event_store: SQLiteEventStore,
+        run_repo: RunRepository,
         registry: AgentRegistry,
         settings: Settings,
         chunk_flush_interval: float = 0.15,
@@ -70,6 +82,7 @@ class AgentRunner:
         self._thread_repo = thread_repo
         self._message_repo = message_repo
         self._event_store = event_store
+        self._run_repo = run_repo
         self._registry = registry
         self._settings = settings
         self._chunk_flush_interval = chunk_flush_interval
@@ -112,6 +125,15 @@ class AgentRunner:
             if updated is None:
                 raise ThreadNotFoundError(f"Thread not found: {thread_id}")
 
+            record = RunRecord(
+                run_id=run_id,
+                thread_id=thread_id,
+                agent=thread.agent,
+                workspace=str(workspace_path),
+                prompt=prompt,
+                outcome=RunOutcome.RUNNING,
+            )
+            await self._run_repo.save(record)
             adapter = self._registry.create(thread.agent)
             active = _ActiveRun(
                 run_id=run_id,
@@ -119,6 +141,7 @@ class AgentRunner:
                 task=asyncio.create_task(
                     self._execute_run_wrapper(updated, prompt, str(workspace_path), run_id, adapter)
                 ),
+                record=record,
             )
             # Re-bind the active object reference after task creation.
             self._active_runs[thread_id] = active
@@ -139,8 +162,28 @@ class AgentRunner:
             return
         await self._execute_run(thread, prompt, workspace_path, active)
 
-    async def _push_event(self, event: AgentEvent) -> None:
-        """Append an AgentEvent to the thread's SQLite event stream."""
+    async def _push_event(
+        self, event: AgentEvent, active: _ActiveRun | None = None
+    ) -> None:
+        """Append an AgentEvent to the thread event stream and active run trace."""
+        if active is not None:
+            active.trace_seq += 1
+            active.trace_events.append(
+                RunTraceEvent(
+                    seq=active.trace_seq,
+                    timestamp=utc_now(),
+                    elapsed_ms=max(
+                        0, int((perf_counter() - active.started_monotonic) * 1000)
+                    ),
+                    type=event.type,
+                    text=event.text,
+                    tool_name=event.tool_name,
+                    tool_input=event.tool_input,
+                    tool_output=event.tool_output,
+                    is_error=event.is_error,
+                    metadata=dict(event.metadata or {}),
+                )
+            )
         await self._event_store.append(event)
 
     async def _stream_adapter_events(
@@ -164,7 +207,7 @@ class AgentRunner:
             pending_template = None
             pending_parts = []
             pending_chars = 0
-            await self._push_event(merged)
+            await self._push_event(merged, active)
 
         aiter = active.adapter.stream_events().__aiter__()
         next_task: asyncio.Task[AgentEvent] | None = None
@@ -251,7 +294,7 @@ class AgentRunner:
                     # Hold DONE until SQLite persists the final message and thread status.
                     state["done_event"] = event
                     continue
-                await self._push_event(event)
+                await self._push_event(event, active)
         finally:
             if next_task is not None and not next_task.done():
                 next_task.cancel()
@@ -306,7 +349,8 @@ class AgentRunner:
                     type=AgentEventType.ERROR,
                     text=msg,
                     is_error=True,
-                )
+                ),
+                active,
             )
             if state["done_event"] is None:
                 state["done_event"] = AgentEvent(
@@ -329,7 +373,8 @@ class AgentRunner:
                         type=AgentEventType.ERROR,
                         text="Run task cancelled unexpectedly",
                         is_error=True,
-                    )
+                    ),
+                    active,
                 )
         except Exception as exc:
             state["saw_error"] = True
@@ -344,7 +389,8 @@ class AgentRunner:
                     type=AgentEventType.ERROR,
                     text=err_text,
                     is_error=True,
-                )
+                ),
+                active,
             )
         finally:
             done_event = state["done_event"]
@@ -357,7 +403,8 @@ class AgentRunner:
                         run_id=active.run_id,
                         type=AgentEventType.STATUS,
                         text="Run stopped",
-                    )
+                    ),
+                    active,
                 )
                 final_done = (
                     done_event
@@ -440,7 +487,38 @@ class AgentRunner:
             )
 
             # Emit DONE only after SQLite has persisted the assistant message and final status.
-            await self._push_event(final_done)
+            await self._push_event(final_done, active)
+
+            if final_status == ThreadStatus.STOPPED:
+                outcome = RunOutcome.STOPPED
+            elif final_status == ThreadStatus.ERROR:
+                outcome = RunOutcome.ERROR
+            else:
+                outcome = RunOutcome.COMPLETED
+
+            done_metadata = final_done.metadata or {}
+            raw_stop_reason = done_metadata.get("stop_reason")
+            stop_reason = (
+                raw_stop_reason if isinstance(raw_stop_reason, str) else None
+            )
+            trace_events = list(active.trace_events)
+            final_record = active.record.model_copy(
+                update={
+                    "completed_at": utc_now(),
+                    "duration_ms": max(
+                        0, int((perf_counter() - active.started_monotonic) * 1000)
+                    ),
+                    "outcome": outcome,
+                    "stop_reason": stop_reason,
+                    "error": last_error,
+                    "token_usage": TokenUsage.from_mapping(
+                        done_metadata.get("usage")
+                    ),
+                    "events": trace_events,
+                    "tool_calls": derive_tool_calls(trace_events),
+                }
+            )
+            await self._run_repo.save(final_record)
 
             if self._active_runs.get(thread.id) is active:
                 self._active_runs.pop(thread.id, None)

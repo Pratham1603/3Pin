@@ -84,6 +84,39 @@ def test_api_client_success_endpoints() -> None:
                     {"value": "fake/fast", "name": "Fake Fast"},
                 ],
             )
+        if request.url.path == "/runs" and request.method == "GET":
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "run_id": "r1",
+                        "thread_id": "t1",
+                        "agent": "fake",
+                        "outcome": "completed",
+                        "duration_ms": 100,
+                        "event_count": 2,
+                        "tool_call_count": 1,
+                    }
+                ],
+            )
+        if request.url.path == "/runs/r1" and request.method == "GET":
+            return httpx.Response(
+                200,
+                json={
+                    "run_id": "r1",
+                    "thread_id": "t1",
+                    "agent": "fake",
+                    "outcome": "completed",
+                    "events": [{"seq": 1, "type": "status", "text": "ok"}],
+                    "tool_calls": [],
+                },
+            )
+        if request.url.path == "/runs/r1/export" and request.method == "GET":
+            return httpx.Response(
+                200,
+                text='{"run_id": "r1"}',
+                headers={"Content-Type": "application/json"},
+            )
         return httpx.Response(404, json={"detail": "Not found"})
 
     client = _make_client(handler)
@@ -109,7 +142,13 @@ def test_api_client_success_endpoints() -> None:
     assert diff["untracked_files"] == ["a.txt"]
     approved = client.submit_approval("t1", "req-1", "approve")
     assert approved["awaiting_approval"] is False
+    assert len(client.list_runs(limit=10)) == 1
+    assert client.get_run("r1")["run_id"] == "r1"
+    assert client.export_run("r1") == '{"run_id": "r1"}'
 
+    assert ("GET", "/runs", "limit=10") in seen
+    assert ("GET", "/runs/r1", "") in seen
+    assert ("GET", "/runs/r1/export", "") in seen
     assert ("GET", "/threads/t1/events", "limit=200&after=e1%3A9") in seen
     assert ("GET", "/threads", "limit=20") in seen
     assert ("GET", "/agents/status", "") in seen

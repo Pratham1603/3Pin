@@ -41,6 +41,8 @@ async def test_auth_disabled_by_default(tmp_path: Path) -> None:
     ):
         assert (await client.get("/agents")).status_code == 200
         assert (await client.get("/threads")).status_code == 200
+        assert (await client.get("/runs")).status_code == 200
+        assert (await client.get("/runs/missing/export")).status_code == 404
         assert (await client.get("/docs")).status_code == 200
         assert (await client.get("/redoc")).status_code == 200
         assert (await client.get("/openapi.json")).status_code == 200
@@ -60,6 +62,9 @@ async def test_auth_enforces_bearer_token_when_configured(tmp_path: Path) -> Non
 
         assert (await client.get("/agents")).status_code == 401
         assert (await client.get("/threads")).status_code == 401
+        assert (await client.get("/runs")).status_code == 401
+        assert (await client.get("/runs/run-1")).status_code == 401
+        assert (await client.get("/runs/run-1/export")).status_code == 401
         assert (await client.get("/docs")).status_code == 401
         assert (await client.get("/redoc")).status_code == 401
         assert (await client.get("/openapi.json")).status_code == 401
@@ -72,6 +77,7 @@ async def test_auth_enforces_bearer_token_when_configured(tmp_path: Path) -> Non
 
         headers = {"Authorization": "Bearer my-secret-token"}
         assert (await client.get("/agents", headers=headers)).status_code == 200
+        assert (await client.get("/runs", headers=headers)).status_code == 200
         assert (await client.get("/docs", headers=headers)).status_code == 200
         assert (await client.get("/redoc", headers=headers)).status_code == 200
         assert (await client.get("/openapi.json", headers=headers)).status_code == 200

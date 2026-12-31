@@ -11,6 +11,7 @@ if str(_REPO_ROOT) not in sys.path:
 from ui.api_client import ApiClientError, ThreePinClient  # noqa: E402
 from ui.components.changes_view import render_changes_tab  # noqa: E402
 from ui.components.chat_view import render_chat_tab, render_status_pill  # noqa: E402
+from ui.components.runs_view import render_runs_page  # noqa: E402
 from ui.components.sidebar import render_sidebar, reset_stream_state  # noqa: E402
 from ui.components.setup_view import render_setup_tab  # noqa: E402
 from ui.components.wizard_view import render_first_run_wizard  # noqa: E402
@@ -32,6 +33,7 @@ def main() -> None:
     st.session_state.setdefault("live_events", [])
     st.session_state.setdefault("resolved_approval_ids", set())
     st.session_state.setdefault("ui_error", None)
+    st.session_state.setdefault("current_page", "threads")
 
     client = get_api_client()
 
@@ -82,6 +84,10 @@ def main() -> None:
             if st.button("Dismiss", key="dismiss_ui_error"):
                 st.session_state.ui_error = None
                 st.rerun()
+
+    if st.session_state.get("current_page") == "runs":
+        render_runs_page(client)
+        return
 
     if active_thread is None:
         st.title("3PIN")

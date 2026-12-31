@@ -86,6 +86,76 @@ class _FakeApiClient:
         self.deleted_thread_ids: list[str] = []
         self.pending_event_mode = "default"
         self.agent_status_calls = 0
+        self.runs: list[dict[str, Any]] = [
+            {
+                "run_id": "run-1",
+                "thread_id": "t1",
+                "agent": "fake",
+                "started_at": "2026-12-08T10:00:00+00:00",
+                "completed_at": "2026-12-08T10:00:01+00:00",
+                "duration_ms": 1000,
+                "outcome": "completed",
+                "stop_reason": "end_turn",
+                "error": None,
+                "event_count": 3,
+                "tool_call_count": 1,
+                "token_usage": {"total_tokens": 42},
+            }
+        ]
+        self.run_details: dict[str, dict[str, Any]] = {
+            "run-1": {
+                **self.runs[0],
+                "workspace": ".",
+                "prompt": "Read the README",
+                "events": [
+                    {
+                        "seq": 1,
+                        "timestamp": "2026-12-08T10:00:00+00:00",
+                        "elapsed_ms": 0,
+                        "type": "status",
+                        "text": "Starting Fake Agent",
+                        "is_error": False,
+                        "metadata": {},
+                    },
+                    {
+                        "seq": 2,
+                        "timestamp": "2026-12-08T10:00:00.100000+00:00",
+                        "elapsed_ms": 100,
+                        "type": "tool_start",
+                        "tool_name": "read_file",
+                        "tool_input": {"path": "README.md"},
+                        "is_error": False,
+                        "metadata": {"tool_call_id": "tc-1"},
+                    },
+                    {
+                        "seq": 3,
+                        "timestamp": "2026-12-08T10:00:01+00:00",
+                        "elapsed_ms": 1000,
+                        "type": "tool_end",
+                        "tool_name": "read_file",
+                        "tool_output": "Read README.md successfully.",
+                        "is_error": False,
+                        "metadata": {"tool_call_id": "tc-1", "status": "completed"},
+                    },
+                ],
+                "tool_calls": [
+                    {
+                        "tool_call_id": "tc-1",
+                        "tool_name": "read_file",
+                        "tool_kind": "read",
+                        "title": "Read README.md",
+                        "status": "completed",
+                        "input": {"path": "README.md"},
+                        "output": "Read README.md successfully.",
+                        "started_at": "2026-12-08T10:00:00.100000+00:00",
+                        "ended_at": "2026-12-08T10:00:01+00:00",
+                        "duration_ms": 900,
+                        "is_error": False,
+                        "denied": False,
+                    }
+                ],
+            }
+        }
 
     def set_api_token(self, token: str | None) -> None:
         self.api_token = token.strip() if token and token.strip() else None
@@ -169,6 +239,14 @@ class _FakeApiClient:
 
     def list_threads(self, *, limit: int = 100) -> list[dict[str, Any]]:
         return list(self.threads.values())[:limit]
+
+    def list_runs(self, *, limit: int = 100) -> list[dict[str, Any]]:
+        self._ensure_available()
+        return list(self.runs)[:limit]
+
+    def get_run(self, run_id: str) -> dict[str, Any]:
+        self._ensure_available()
+        return dict(self.run_details[run_id])
 
     def get_thread(self, thread_id: str) -> dict[str, Any]:
         return self.threads[thread_id]
@@ -697,3 +775,43 @@ def test_streamlit_app_prompts_for_token_on_401() -> None:
 
     assert not at.exception
     assert any("Fix login bug" in h.value for h in at.header)
+
+
+def test_streamlit_app_runs_page_shows_summary_timeline_and_export() -> None:
+    """Runs page lists runs, shows counts/latency/timeline/tool calls, and offers JSON export."""
+    fake_client = _FakeApiClient()
+    at = AppTest.from_file(APP_PATH)
+    at.session_state["api_client"] = fake_client
+    at.run()
+
+    next(btn for btn in at.sidebar.button if btn.label == "Runs").click().run()
+
+    assert not at.exception
+    assert any(header.value == "Runs" for header in at.header)
+    metrics = {metric.label: metric.value for metric in at.metric}
+    assert metrics["Runs"] == "1"
+    assert metrics["Completed"] == "1"
+    assert metrics["Total tool calls"] == "1"
+    assert metrics["Outcome"] == "Completed"
+    assert metrics["Duration"] == "1.00 s"
+    assert metrics["Events"] == "3"
+    assert metrics["Tool calls"] == "1"
+    assert metrics["Tokens"] == "42"
+    assert any("read_file" in markdown.value for markdown in at.markdown)
+    assert any("Read README.md successfully." in code.value for code in at.code)
+    assert any("Starting Fake Agent" in markdown.value for markdown in at.markdown)
+    assert len(at.get("download_button")) == 1
+
+
+def test_streamlit_app_runs_page_empty_state() -> None:
+    """Runs page explains how to create the first run trace when none exist."""
+    fake_client = _FakeApiClient()
+    fake_client.runs = []
+    at = AppTest.from_file(APP_PATH)
+    at.session_state["api_client"] = fake_client
+    at.run()
+
+    next(btn for btn in at.sidebar.button if btn.label == "Runs").click().run()
+
+    assert not at.exception
+    assert any("No runs recorded yet" in info.value for info in at.info)
