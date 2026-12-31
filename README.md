@@ -177,6 +177,31 @@ When a thread starts from a clean Git repository with a commit, 3PIN creates a `
 
 ---
 
+## Run traces and Runs page
+
+Every agent run stores a persisted trace in SQLite (`runs` table) with timestamped events, elapsed durations, stop reason, outcome, token usage when the agent reports it (ACP `PromptResponse.usage`), and derived tool-call latencies. Click **Runs** in the sidebar to see recent runs, counts, average duration, tool-call summaries, a chronological timeline, and a **Download JSON** export. The protected API exposes `GET /runs`, `GET /runs/{run_id}`, and `GET /runs/{run_id}/export` (same optional bearer-token protection as other endpoints). Interrupted runs left active by a backend restart are marked `error` on startup.
+
+---
+
+## Evals
+
+3PIN includes an offline eval harness in `evals/` for comparing agents on small coding tasks. Each task lives in `evals/tasks/<task-id>/` with `task.json` and a `template/` starting repo. Checks are harness-run only: `file_exists`, `file_contains`, and `command_exit_code` (executable from a small fixed allowlist, run with `shell=False` in the temp repo cwd and a timeout).
+
+Run FakeAdapter (CI-safe, no external CLI) or a real agent manually:
+
+```bash
+uv run python -m evals.cli --list
+uv run python -m evals.cli template-smoke --agent fake --allowed-root <WORKSPACE>
+uv run python -m evals.cli template-smoke --agent opencode --allowed-root <WORKSPACE>
+uv run python -m evals.cli template-smoke --compare
+```
+
+`--agent` accepts `fake`, `opencode`, or `antigravity`; `--allowed-root` is repeatable and defaults to `ALLOWED_WORKSPACE_ROOTS`; `--data-dir` overrides where `<data-dir>/evals/results/` JSON results are stored. Each eval run creates a disposable Git repository inside an allowed workspace root, copies the task template, commits it, runs the agent with that temp repo as its workspace, stores a result JSON, and removes only the temp repo it created in `finally`.
+
+**Explicit eval permission mode:** real-agent evals pass an internal one-time `EvalPermissionPolicy` directly to a fresh `AcpAdapter`; it is never exposed through thread settings, environment variables, API, config, or UI. Each ACP permission request is evaluated independently: edit/write is approved once only when every target path resolves inside the temp repo (symlink escapes denied); execute is approved once only for an exact match in the task's `allowed_commands` list and only with no shell metacharacters (`;`, `&&`, `||`, `|`, `>`, `<`, newlines, backticks, `$(`); all other kinds are denied. It selects only `allow_once`/`reject_once`, never `allow_always`, and records each decision as a trace status event. Limitation: eval mode only governs requests the CLI actually sends; for example, Antigravity's default mode may auto-approve workspace edits, so do not treat eval mode as an OS sandbox. FakeAdapter tasks run in CI; real agents run only when you start them.
+
+---
+
 ## Adding a New Adapter
 
 ### Option A: Add an ACP-Compatible CLI via the Registry (Recommended)
@@ -225,6 +250,7 @@ GitHub Actions runs the same suite on Ubuntu 24.04 for pushes to `main` and pull
 
 Test coverage across the codebase:
 - **Models, Repositories & Storage:** [test_models.py](backend/tests/test_models.py), [test_repositories.py](backend/tests/test_repositories.py), [test_migration.py](backend/tests/test_migration.py)
+- **Run Traces & Evals:** [test_run_traces.py](backend/tests/test_run_traces.py), [test_evals.py](backend/tests/test_evals.py)
 - **Health, Config & Auth:** [test_health.py](backend/tests/test_health.py), [test_auth.py](backend/tests/test_auth.py)
 - **Adapters & Fixture Replays:** [test_fake_adapter.py](backend/tests/test_fake_adapter.py), [test_acp_adapter.py](backend/tests/test_acp_adapter.py) (replaying real OpenCode captures for text, read-only tools, edits, and `session/request_permission` approve/reject, real Antigravity CLI captures for text, read-only tools, and command permission approve/decline, plus `fake_acp_agent.py` subprocess tests for streaming, stop, crash, timeout, and sequential approvals)
 - **Runner & Git Diff:** [test_runner.py](backend/tests/test_runner.py), [test_runner_integration.py](backend/tests/test_runner_integration.py), [test_git_service.py](backend/tests/test_git_service.py)
@@ -239,3 +265,4 @@ Test coverage across the codebase:
 - **Docker per task:** Run each agent subprocess inside an ephemeral container with only the thread's workspace bind-mounted for stronger filesystem and network isolation.
 - **Mini agent:** Add a small built-in Python agent loop for lightweight local tasks when no external CLI is needed.
 - **More adapters:** Register Gemini CLI, Codex CLI, Claude Code, or other ACP-compliant CLIs once installed and inspected via `<cli> --help`.
+- **OpenTelemetry (proposal only):** An opt-in OTLP exporter mapping run traces to spans is described in [docs/OPENTELEMETRY_PROPOSAL.md](docs/OPENTELEMETRY_PROPOSAL.md). No dependency or export code is added yet.

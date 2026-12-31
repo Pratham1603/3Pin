@@ -12,6 +12,7 @@ Main areas:
 - `backend/app/agents/`: adapter interfaces, registry, ACP adapter, and fake agent.
 - `backend/app/db/` and `backend/app/models/`: persistence and domain models.
 - `backend/launcher.py`: one-command local launcher (`3pin` / `python -m backend`).
+- `evals/`: offline eval harness, sample tasks, and internal one-time eval permission policy.
 - `backend/tests/`: unit, integration, and captured ACP fixture tests.
 
 ## Run locally
@@ -32,6 +33,7 @@ Run the full suite with `uv run pytest -v`. Tests use pytest and pytest-asyncio 
 - Antigravity CLI runs with `agy acp --process-per-session`. Never add `--dangerously-skip-permissions`, modify `~/.gemini/antigravity-cli/settings.json`, or run its login/auth commands.
 - Approval choices are one-time approve or reject. Never add an “always allow” path. Show the full command on approval cards.
 - A user decline is a normal outcome matched by `tool_call_id`; it is not a run error.
+- The eval permission policy stays internal to `evals/` (passed directly to a fresh `AcpAdapter` only by the eval harness, never exposed through settings, API, config, env, or UI). It selects only one-time `allow_once`/`reject_once` decisions and never adds an "always allow" path.
 - Keep timeouts on subprocess and network operations. Keep Git operations read-only.
 - Keep `/health` open. When API token authentication is enabled, protect other sensitive endpoints, including API docs and `/config`. The launcher must keep the backend and UI on `127.0.0.1`, pass the per-launch token only through child environment variables, and never write tokens to logs or source.
 - Never store credentials or add secrets to source, logs, or fixtures. Do not run login, auth, update, or interactive agent commands.
