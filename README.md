@@ -22,15 +22,16 @@ A local-first web UI and FastAPI control plane for driving multiple coding-agent
 ## Architecture
 
 ```
-Streamlit UI (ui/app.py)
-   │  REST + 1s st.fragment cursor polling (after=<last_id>)
-   ▼
-FastAPI Backend (backend/app/main.py)  [optional Bearer auth via API_TOKEN]
-   ├── SQLite (WAL, sqlite3 via asyncio.to_thread) ──► threads, messages, bounded events
-   │      └── data dir: %APPDATA%\3PIN (Windows) or ~/.local/share/3pin (override THREE_PIN_DATA_DIR)
-   ├── AgentRunner                         ──► 1 task/thread, chunk batching, stop/timeout
-   ├── GitService                          ──► read-only git diff & untracked files
-   └── AgentAdapter / AcpAdapter           ──► subprocesses (shell=False) in workspace
+React UI (frontend/, Vite + React + TypeScript, served under /app/)
+   |-- /api REST + SSE events (cookie session from one-time bootstrap or token)
+   |-- Legacy Streamlit UI (ui/app.py) during transition: /api aliases + cursor polling
+   v
+FastAPI Backend (backend/app/main.py)  [optional Bearer/session auth via API_TOKEN]
+   |-- SQLite (WAL, sqlite3 via asyncio.to_thread) -- threads, messages, bounded events
+   |     `-- data dir: %APPDATA%\3PIN (Windows) or ~/.local/share/3pin (override THREE_PIN_DATA_DIR)
+   |-- AgentRunner                         -- 1 task/thread, chunk batching, stop/timeout
+   |-- GitService                          -- read-only git diff & untracked files
+   `-- AgentAdapter / AcpAdapter           -- subprocesses (shell=False) in workspace
 ```
 
 ---
@@ -39,6 +40,7 @@ FastAPI Backend (backend/app/main.py)  [optional Bearer auth via API_TOKEN]
 
 - Python 3.11+
 - [`uv`](https://docs.astral.sh/uv/)
+- Node.js 22 LTS + npm (only to build or develop the React frontend; Python backend tests do not need Node)
 - Git
 - At least one ACP-compatible coding CLI installed and signed in (for example, OpenCode `1.19.6` or Antigravity CLI `1.5.27`), or use the built-in `FakeAgent` for local development.
 
@@ -53,6 +55,13 @@ FastAPI Backend (backend/app/main.py)  [optional Bearer auth via API_TOKEN]
 2. Install Python dependencies:
    ```bash
    uv sync
+   ```
+3. Optional: build the React frontend (the launcher falls back to Streamlit when `frontend/dist` is missing):
+   ```bash
+   cd frontend
+   npm ci
+   npm run build
+   cd ..
    ```
 
 No Docker, MongoDB, or Redis services are needed. 3PIN stores local data in SQLite (WAL mode) in the app data directory; set `THREE_PIN_DATA_DIR` to override it.
@@ -83,6 +92,10 @@ No Docker, MongoDB, or Redis services are needed. 3PIN stores local data in SQLi
 | `API_TOKEN` | *(empty / off)* | Optional single bearer token (`Authorization: Bearer <token>`). Off by default for local use. Leave `/health` open. |
 | `THREE_PIN_API_URL` | `http://127.0.0.1:8000` | Backend base URL used by the Streamlit UI. |
 | `THREE_PIN_API_TOKEN` | *(empty)* | Bearer token sent by the Streamlit UI when `API_TOKEN` is enabled on the backend. |
+| `THREE_PIN_BOOTSTRAP_CODE` | *(generated per launch)* | One-time code exchanged at `POST /api/session` for the HttpOnly session cookie. The launcher generates it and passes it only to the backend child; do not set it manually. |
+| `THREE_PIN_DEV_ORIGINS` | *(empty)* | Comma-separated or JSON list of exact loopback dev origins allowed for CORS/Origin checks (for example `http://127.0.0.1:5173`). Non-loopback origins are rejected. |
+| `THREE_PIN_FRONTEND_DIST` | `frontend/dist` | Directory containing the built SPA (`index.html` and `assets/`) served under `/app/`. |
+| `THREE_PIN_SSE_HEARTBEAT_SECONDS` | `15` | Interval between SSE `: ping` heartbeats on idle `/api/threads/{thread_id}/events/stream` connections. |
 
 ---
 
@@ -98,8 +111,8 @@ uv run 3pin
 
 `python -m backend` is also supported (for example, `uv run python -m backend`).
 
-- Starts the FastAPI backend and Streamlit UI on free `127.0.0.1` ports, waits for `/health`, and opens the UI in your browser.
-- Creates a random API token for each launch and passes it to the child processes through environment variables (never command-line arguments). The UI uses it automatically.
+- Starts the FastAPI backend and Streamlit transition UI on free `127.0.0.1` ports, waits for `/health`, and opens the UI in your browser. When `frontend/dist/index.html` exists, the launcher opens `http://127.0.0.1:<backend-port>/app/#bootstrap=<one-time-code>` and exchanges that fragment for an HttpOnly `SameSite=Strict` session cookie; otherwise it opens the legacy Streamlit URL.
+- Creates a random API token and a separate one-time bootstrap code for each launch. Both are passed through environment variables (never command-line arguments); only the backend receives `THREE_PIN_BOOTSTRAP_CODE`. Printed/logged URLs strip the `#bootstrap=` fragment, and tokens/codes are never logged.
 - Writes rotating logs to `<data-dir>/logs/` (`launcher.log`, `backend.log`, `streamlit.log`).
 - Supports `--data-dir <path>`, `--port <port>` (backend port; fails clearly if busy), and `--no-browser`.
 - Shuts both child processes down cleanly on Ctrl+C, including on Windows.
@@ -122,6 +135,49 @@ On the first launch, the UI shows a **first-run setup** screen. No workspace fol
    uv run streamlit run ui/app.py
    ```
    Open [http://localhost:8501](http://localhost:8501) in your browser.
+
+### React frontend development
+
+The new frontend lives in `frontend/` (Vite + React 19 + strict TypeScript, CSS Modules with light/dark tokens, React Router v7, TanStack Query, Vitest + Testing Library + MSW). Start the backend on `http://127.0.0.1:8000` with the dev origin allowed:
+
+```bash
+THREE_PIN_DEV_ORIGINS=http://127.0.0.1:5173 uv run uvicorn backend.app.main:app --host 127.0.0.1 --port 8000
+cd frontend
+npm ci
+npm run dev
+```
+
+Open `http://127.0.0.1:5173/app/`. Vite proxies `/api`, `/health`, `/docs`, `/redoc`, and `/openapi.json` to the backend; cookies are same-origin and no token is stored in browser storage. If `API_TOKEN` is enabled on the backend, the connect screen exchanges a pasted token via `POST /api/session`.
+
+Common frontend commands from `frontend/`:
+
+```bash
+npm run lint
+npm run typecheck
+npm test
+npm run build
+npm run generate:api   # export OpenAPI -> src/api/schema.d.ts (needs uv/Python)
+```
+
+### Frontend serving, sessions, and live events
+
+- **Canonical API:** `/api/*` routes are canonical and listed in OpenAPI (`/health` stays open at the root). Unprefixed routes such as `/threads`, `/runs`, and `/config` remain only as hidden compatibility aliases for the Streamlit transition UI.
+- **SPA serving:** `frontend/dist` is served under `/app/`; `/` redirects to `/app/`. Hashed assets are cached immutably, SPA HTML is `no-store`, missing assets return 404, and `/app/` returns 503 with a build hint if `frontend/dist/index.html` is absent.
+- **Session bootstrap:** the browser reads `#bootstrap=<code>` from the URL fragment, removes it with `history.replaceState`, and POSTs JSON `{ "code": "..." }` to `/api/session`. The backend consumes the code once and sets the `three_pin_session` HttpOnly, `SameSite=Strict`, `Path=/` cookie (12-hour TTL; `Secure` is off only because the app runs on loopback HTTP). Sessions are in-memory for the current backend process. A pasted API token can be exchanged at the same endpoint with an `Authorization: Bearer` header. Tokens/codes are never placed in query strings, logs, `localStorage`, or `sessionStorage`.
+- **SSE live events:** `GET /api/threads/{thread_id}/events/stream` streams `event: agent` frames with JSON event data and `id: e1:<seq>` cursors. Resume with `?after=<cursor>` or the `Last-Event-ID` header (header takes precedence); idle connections receive `: ping` heartbeats. The existing polling endpoint `GET /api/threads/{thread_id}/events?after=` is unchanged.
+- **Security middleware:** loopback `Host` allowlist on actual/settings ports, exact `Origin` allowlist with strict CORS preflight, state-changing requests with cookie auth require a matching `Origin` (and reject cross-site `Sec-Fetch-Site`), CSP/security headers, and `Cache-Control: no-store` on API/SPA HTML/errors. The backend still binds `127.0.0.1` only.
+
+### React core screens
+
+The React UI now covers the core thread and chat workflow from Streamlit:
+
+- **Sidebar:** threads grouped by project folder, title search, inline rename, confirmed delete, running-thread locks, and **+ New thread**.
+- **Thread workspace:** agent, model (when the agent advertises model selection), project-folder switching with worktree notice, **New conversation**, status pill, and loading/not-found/error states. These controls are disabled while the thread is running, matching the backend locks.
+- **Chat:** SSE-streamed output, sanitized GitHub-flavored Markdown with syntax-highlighted code, collapsed **Thinking**, tool-step status/output, resumed-context and context-usage captions, final token-usage caption, **Stop**, and error toasts. Empty states are shown for threads with no messages.
+- **Approvals:** pending permission requests appear as interactive cards with tool kind, full command or path, a risk label derived from captured fields (`Reads`, `Writes files`, `Runs a command`), edit diff preview when captured, and **Raw details**. **Approve** and **Decline** are one-time actions that both disable immediately on click; there is no always-allow path. While approval is pending, an in-app notification appears and the browser tab title is prefixed with `(1)`.
+- **Changes:** a thread-level **Chat / Changes** tab switch shows read-only per-file tracked diffs (unified by default, optional side-by-side), untracked text previews with skipped-file reasons, worktree path/branch/base-commit/source-folder details, and **Refresh**. Diffs also refresh when a run finishes.
+
+The Streamlit UI remains available during the transition and supports the same approvals and Changes review.
 
 ---
 
@@ -240,18 +296,29 @@ uv run python -m evals.cli template-smoke --compare
 
 ## Tests
 
-Run the full test suite (unit + integration tests on temporary SQLite files; no Docker or external services needed):
+Run the full backend test suite (unit + integration tests on temporary SQLite files; no Docker, Node, or external services needed):
 
 ```bash
 uv run pytest -v
 ```
 
-GitHub Actions runs the same suite on Ubuntu 24.04 for pushes to `main` and pull requests. Tests include a SQLite writer/poller concurrency test and an optional migration test that uses a fake source instead of a live MongoDB. Captured JSONL fixtures can be checked or anonymized with `python scripts/anonymize_fixtures.py` and `python scripts/anonymize_fixtures.py --write`.
+Run the frontend checks from `frontend/`:
+
+```bash
+npm ci
+npm run lint
+npm run typecheck
+npm test
+npm run build
+```
+
+GitHub Actions runs the backend suite and a separate Node 22 frontend job (lint, typecheck, Vitest tests, OpenAPI-generated type drift check via `npm run generate:api`, and production build) on Ubuntu 24.04 for pushes to `main` and pull requests. Python backend tests do not invoke Node. Tests include a SQLite writer/poller concurrency test and an optional migration test that uses a fake source instead of a live MongoDB. Captured JSONL fixtures can be checked or anonymized with `python scripts/anonymize_fixtures.py` and `python scripts/anonymize_fixtures.py --write`.
 
 Test coverage across the codebase:
 - **Models, Repositories & Storage:** [test_models.py](backend/tests/test_models.py), [test_repositories.py](backend/tests/test_repositories.py), [test_migration.py](backend/tests/test_migration.py)
 - **Run Traces & Evals:** [test_run_traces.py](backend/tests/test_run_traces.py), [test_evals.py](backend/tests/test_evals.py)
-- **Health, Config & Auth:** [test_health.py](backend/tests/test_health.py), [test_auth.py](backend/tests/test_auth.py)
+- **Health, Config & Auth:** [test_health.py](backend/tests/test_health.py), [test_auth.py](backend/tests/test_auth.py), [test_session.py](backend/tests/test_session.py), [test_security.py](backend/tests/test_security.py)
+- **Frontend Serving & Live Events:** [test_frontend_static.py](backend/tests/test_frontend_static.py), [test_event_stream.py](backend/tests/test_event_stream.py), plus Vitest tests under `frontend/src/**/*.test.ts(x)` (app shell, auth gate, bootstrap fragment, EventSource SSE cursor handling, approvals, and diff review)
 - **Adapters & Fixture Replays:** [test_fake_adapter.py](backend/tests/test_fake_adapter.py), [test_acp_adapter.py](backend/tests/test_acp_adapter.py) (replaying real OpenCode captures for text, read-only tools, edits, and `session/request_permission` approve/reject, real Antigravity CLI captures for text, read-only tools, and command permission approve/decline, plus `fake_acp_agent.py` subprocess tests for streaming, stop, crash, timeout, and sequential approvals)
 - **Runner & Git Diff:** [test_runner.py](backend/tests/test_runner.py), [test_runner_integration.py](backend/tests/test_runner_integration.py), [test_git_service.py](backend/tests/test_git_service.py)
 - **REST API & Streamlit UI:** [test_api.py](backend/tests/test_api.py), [test_api_integration.py](backend/tests/test_api_integration.py), [test_api_client.py](backend/tests/test_api_client.py), [test_ui_app.py](backend/tests/test_ui_app.py)

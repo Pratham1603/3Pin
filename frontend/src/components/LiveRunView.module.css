@@ -1,0 +1,148 @@
+.live {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  width: 100%;
+  min-width: 0;
+}
+
+.waiting {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: 0.88rem;
+}
+
+.thought {
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+}
+
+.thought summary {
+  cursor: pointer;
+  color: var(--color-text-muted);
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+
+.thought summary:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+  border-radius: var(--radius-sm);
+}
+
+.thoughtBody {
+  margin-top: var(--space-2);
+  font-size: 0.9rem;
+}
+
+.caption {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-muted);
+  color: var(--color-text-muted);
+  font-size: 0.82rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.caption[data-kind="resume"] {
+  border-left: 3px solid var(--color-accent);
+}
+
+.caption[data-kind="usage"] {
+  border-left: 3px solid var(--color-success);
+}
+
+.caption[data-kind="permission"] {
+  border-left: 3px solid var(--color-warning);
+  color: var(--color-text);
+}
+
+.toolStep {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+}
+
+.toolHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: 0.86rem;
+}
+
+.toolBadge {
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: var(--color-surface-muted);
+  color: var(--color-text-muted);
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.toolStep[data-state="running"] .toolBadge {
+  background: var(--color-status-running-bg);
+  color: var(--color-status-running-text);
+}
+
+.toolStep[data-state="ok"] .toolBadge {
+  background: var(--color-status-idle-bg);
+  color: var(--color-status-idle-text);
+}
+
+.toolStep[data-state="error"] .toolBadge {
+  background: var(--color-status-error-bg);
+  color: var(--color-status-error-text);
+}
+
+.toolStep[data-state="declined"] .toolBadge {
+  background: var(--color-status-stopped-bg);
+  color: var(--color-status-stopped-text);
+}
+
+.toolName {
+  font-family: var(--font-mono);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.toolTitle {
+  color: var(--color-text-muted);
+  font-size: 0.8rem;
+  overflow-wrap: anywhere;
+}
+
+.toolOutput {
+  margin: 0;
+  padding: var(--space-2);
+  max-height: 260px;
+  overflow: auto;
+  border-radius: var(--radius-sm);
+  background: var(--color-code-bg);
+  color: var(--color-code-text);
+  font-family: var(--font-mono);
+  font-size: 0.82rem;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.errorBlock {
+  margin: 0;
+  padding: var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--color-status-error-bg);
+  color: var(--color-status-error-text);
+  font-size: 0.88rem;
+  overflow-wrap: anywhere;
+}

@@ -1,0 +1,41 @@
+.health {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-3);
+  border-radius: 999px;
+  background: var(--color-surface-muted);
+  font-size: 0.85rem;
+  color: var(--color-text-muted);
+}
+
+.dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--color-text-muted);
+}
+
+.health[data-state="ok"] {
+  color: var(--color-success);
+}
+
+.health[data-state="ok"] .dot {
+  background: var(--color-success);
+}
+
+.health[data-state="degraded"] {
+  color: var(--color-warning);
+}
+
+.health[data-state="degraded"] .dot {
+  background: var(--color-warning);
+}
+
+.health[data-state="down"] {
+  color: var(--color-danger);
+}
+
+.health[data-state="down"] .dot {
+  background: var(--color-danger);
+}

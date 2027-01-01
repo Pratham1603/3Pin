@@ -31,7 +31,7 @@ async def test_agent_status_checks_version_and_never_checks_auth(
     )
 
     async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://test"
+        transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:8000"
     ) as client:
         response = await client.get("/agents/status")
 
@@ -88,7 +88,7 @@ async def test_agent_status_checks_antigravity_version_with_timeout(
     )
 
     async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://test"
+        transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:8000"
     ) as client:
         response = await client.get("/agents/status")
 
@@ -125,7 +125,7 @@ async def test_agent_status_reports_missing_cli(monkeypatch: Any) -> None:
     )
 
     async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://test"
+        transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:8000"
     ) as client:
         response = await client.get("/agents/status")
 
@@ -152,7 +152,7 @@ async def test_agent_status_reports_version_timeout(monkeypatch: Any) -> None:
     )
 
     async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://test"
+        transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:8000"
     ) as client:
         response = await client.get("/agents/status")
 

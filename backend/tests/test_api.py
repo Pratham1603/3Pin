@@ -66,7 +66,7 @@ async def test_new_conversation_clears_agent_session_id(tmp_path: Path) -> None:
     async with (
         app.router.lifespan_context(app),
         httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app), base_url="http://test"
+            transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:8000"
         ) as client,
     ):
         response = await client.post(f"/threads/{thread.id}/new-conversation")
@@ -145,7 +145,7 @@ async def test_runs_endpoints_list_detail_export_and_auth_errors(tmp_path: Path)
     async with (
         app.router.lifespan_context(app),
         httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app), base_url="http://test"
+            transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:8000"
         ) as client,
     ):
         created = await client.post(
@@ -257,7 +257,7 @@ async def test_list_agents_and_thread_crud_validation(tmp_path: Path) -> None:
     async with (
         app.router.lifespan_context(app),
         httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app), base_url="http://test"
+            transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:8000"
         ) as client,
     ):
         agents_resp = await client.get("/agents")
@@ -348,7 +348,7 @@ async def test_delete_thread_removes_messages_and_event_stream(tmp_path: Path) -
     async with (
         app.router.lifespan_context(app),
         httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app), base_url="http://test"
+            transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:8000"
         ) as client,
     ):
         created = await client.post(
@@ -424,7 +424,7 @@ async def test_thread_worktree_diff_and_dirty_delete_protection(tmp_path: Path) 
     async with (
         app.router.lifespan_context(app),
         httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app), base_url="http://test"
+            transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:8000"
         ) as client,
     ):
         created = await client.post(
@@ -474,7 +474,7 @@ async def test_message_run_cursor_polling_conflict_and_stop(tmp_path: Path) -> N
     async with (
         app.router.lifespan_context(app),
         httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app), base_url="http://test"
+            transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:8000"
         ) as client,
     ):
         assert (
@@ -567,7 +567,7 @@ async def test_get_thread_diff_endpoint_and_errors(tmp_path: Path) -> None:
     async with (
         app.router.lifespan_context(app),
         httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app), base_url="http://test"
+            transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:8000"
         ) as client,
     ):
         assert (await client.get("/threads/missing/diff")).status_code == 404
@@ -618,7 +618,7 @@ async def test_approvals_endpoint_approve_decline_404_and_409(tmp_path: Path) ->
     async with (
         app.router.lifespan_context(app),
         httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app), base_url="http://test"
+            transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:8000"
         ) as client,
     ):
         assert (
@@ -684,7 +684,7 @@ async def test_new_thread_auto_titled_from_first_prompt(tmp_path: Path) -> None:
     async with (
         app.router.lifespan_context(app),
         httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app), base_url="http://test"
+            transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:8000"
         ) as client,
     ):
         t_default = (

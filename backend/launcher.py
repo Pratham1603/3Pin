@@ -130,6 +130,7 @@ def build_child_env(
     api_token: str,
     allowed_workspace_roots: list[str],
     worktree_root: str | None,
+    bootstrap_code: str | None = None,
 ) -> dict[str, str]:
     """Build child environment with the per-launch token and local paths."""
     env = dict(os.environ if base_env is None else base_env)
@@ -137,6 +138,10 @@ def build_child_env(
     env["THREE_PIN_API_URL"] = api_url
     env["THREE_PIN_API_TOKEN"] = api_token
     env["API_TOKEN"] = api_token
+    if bootstrap_code:
+        env["THREE_PIN_BOOTSTRAP_CODE"] = bootstrap_code
+    else:
+        env.pop("THREE_PIN_BOOTSTRAP_CODE", None)
     env["ALLOWED_WORKSPACE_ROOTS"] = json.dumps(allowed_workspace_roots)
     if worktree_root:
         env["WORKTREE_ROOT"] = worktree_root
@@ -203,11 +208,17 @@ class Launcher:
         shutdown_timeout: float = SHUTDOWN_TIMEOUT_SECONDS,
         poll_interval: float = POLL_INTERVAL_SECONDS,
         ready_poll_interval: float = READY_POLL_INTERVAL_SECONDS,
+        frontend_dist: Path | str | None = None,
     ) -> None:
         self.data_dir = Path(data_dir).expanduser()
         self.backend_port = backend_port
         self.no_browser = no_browser
         self.python_executable = python_executable or sys.executable
+        self.frontend_dist = (
+            Path(frontend_dist)
+            if frontend_dist is not None
+            else PROJECT_ROOT / "frontend" / "dist"
+        )
         self.base_env = base_env
         self.process_factory = process_factory
         self.browser_open = browser_open
@@ -224,7 +235,9 @@ class Launcher:
 
         self.backend_url: str | None = None
         self.ui_url: str | None = None
+        self.ready_url: str | None = None
         self.api_token: str | None = None
+        self.bootstrap_code: str | None = None
         self.backend_port_value: int | None = None
         self.streamlit_port: int | None = None
         self._processes: list[Any] = []
@@ -405,8 +418,18 @@ class Launcher:
         self.backend_port_value = resolve_backend_port(self.backend_port)
         self.streamlit_port = find_free_port(HOST, exclude={self.backend_port_value})
         self.api_token = generate_api_token()
+        self.bootstrap_code = generate_api_token()
         self.backend_url = f"http://{HOST}:{self.backend_port_value}"
-        self.ui_url = f"http://{HOST}:{self.streamlit_port}"
+        legacy_ui_url = f"http://{HOST}:{self.streamlit_port}"
+        frontend_built = (self.frontend_dist / "index.html").is_file()
+        if frontend_built:
+            self.ready_url = f"{self.backend_url}/app/"
+            self.ui_url = (
+                f"{self.backend_url}/app/#bootstrap={self.bootstrap_code}"
+            )
+        else:
+            self.ready_url = legacy_ui_url
+            self.ui_url = legacy_ui_url
 
         child_env = build_child_env(
             base_env=self.base_env,
@@ -415,7 +438,11 @@ class Launcher:
             api_token=self.api_token,
             allowed_workspace_roots=allowed_roots,
             worktree_root=worktree_root,
+            bootstrap_code=self.bootstrap_code,
         )
+        # Only the backend needs the one-time bootstrap code.
+        streamlit_env = dict(child_env)
+        streamlit_env.pop("THREE_PIN_BOOTSTRAP_CODE", None)
 
         launcher_log = self._create_rotating_logger("launcher", "launcher.log")
         backend_log = self._create_rotating_logger("backend", "backend.log")
@@ -435,11 +462,21 @@ class Launcher:
 
         try:
             commands = [
-                ("backend", backend_command(self.python_executable, self.backend_port_value), backend_log),
-                ("streamlit", streamlit_command(self.python_executable, self.streamlit_port), streamlit_log),
+                (
+                    "backend",
+                    backend_command(self.python_executable, self.backend_port_value),
+                    backend_log,
+                    child_env,
+                ),
+                (
+                    "streamlit",
+                    streamlit_command(self.python_executable, self.streamlit_port),
+                    streamlit_log,
+                    streamlit_env,
+                ),
             ]
-            for name, command, logger in commands:
-                process = self._spawn(command, child_env)
+            for name, command, logger, env in commands:
+                process = self._spawn(command, env)
                 self._processes.append(process)
                 self._process_names.append(name)
                 self._start_logging_pump(process, logger, name)
@@ -448,10 +485,10 @@ class Launcher:
                 return 0
             if not self._wait_for_streamlit(stop, launcher_log):
                 return 0
-            if not self.no_browser:
+            if not self.no_browser and self.ui_url is not None:
                 self.browser_open(self.ui_url)
-            launcher_log.info("Ready: UI=%s API=%s", self.ui_url, self.backend_url)
-            print(f"3PIN UI:  {self.ui_url}", flush=True)
+            launcher_log.info("Ready: UI=%s API=%s", self.ready_url, self.backend_url)
+            print(f"3PIN UI:  {self.ready_url}", flush=True)
             print(f"3PIN API: {self.backend_url}", flush=True)
 
             while not stop.wait(self.poll_interval):

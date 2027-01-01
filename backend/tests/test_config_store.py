@@ -100,7 +100,7 @@ def test_config_api_first_run_save_and_workspace_use(tmp_path: Path) -> None:
     app = _make_app(tmp_path)
     data_dir = tmp_path / "data"
 
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
         initial = client.get("/config")
         assert initial.status_code == 200
         assert initial.json() == {
@@ -142,7 +142,7 @@ def test_config_api_warns_before_saving_broad_folders(tmp_path: Path) -> None:
     app = _make_app(tmp_path)
     data_dir = tmp_path / "data"
 
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
         warned = client.put(
             "/config", json={"allowed_workspace_roots": [str(PROJECT_ROOT)]}
         )
@@ -166,7 +166,7 @@ def test_config_api_warns_before_saving_broad_folders(tmp_path: Path) -> None:
 def test_config_api_is_protected_by_api_token(tmp_path: Path) -> None:
     """/config follows the same optional bearer-token protection as other APIs."""
     app = _make_app(tmp_path, api_token="secret-token")
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
         assert client.get("/config").status_code == 401
         authorized = client.get(
             "/config", headers={"Authorization": "Bearer secret-token"}

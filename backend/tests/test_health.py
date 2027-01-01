@@ -83,7 +83,7 @@ def test_specific_workspace_root_does_not_warn(caplog, tmp_path: Path) -> None:
 def test_health_ok(tmp_path: Path) -> None:
     """Verify /health returns 200 ok when SQLite responds."""
     app = create_app(Settings(_env_file=None, data_dir=str(tmp_path)))
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
         response = client.get("/health")
 
     assert response.status_code == 200
@@ -102,7 +102,7 @@ def test_health_degraded_when_storage_down(tmp_path: Path) -> None:
             "backend.app.db.sqlite.SQLiteDatabase.ping",
             new=AsyncMock(return_value=False),
         ),
-        TestClient(app) as client,
+        TestClient(app, base_url="http://127.0.0.1:8000") as client,
     ):
         response = client.get("/health")
 

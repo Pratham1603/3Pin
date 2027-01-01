@@ -91,6 +91,8 @@ class AgentRunner:
         self._locks: dict[str, asyncio.Lock] = {}
         self._seen_request_ids: dict[str, set[str]] = {}
         self._answered_request_ids: dict[str, set[str]] = {}
+        self._event_generations: dict[str, int] = {}
+        self._event_waiters: dict[str, asyncio.Condition] = {}
 
     def is_running(self, thread_id: str) -> bool:
         """Return True if the thread currently has an active in-process run."""
@@ -185,6 +187,33 @@ class AgentRunner:
                 )
             )
         await self._event_store.append(event)
+        self._event_generations[event.thread_id] = (
+            self._event_generations.get(event.thread_id, 0) + 1
+        )
+        waiter = self._event_waiters.get(event.thread_id)
+        if waiter is not None:
+            async with waiter:
+                waiter.notify_all()
+
+    def event_generation(self, thread_id: str) -> int:
+        """Return a monotonically increasing in-process event generation counter."""
+        return self._event_generations.get(thread_id, 0)
+
+    async def wait_for_event_change(
+        self, thread_id: str, generation: int, *, timeout: float
+    ) -> int:
+        """Wait until the thread's event generation changes or timeout elapses."""
+        waiter = self._event_waiters.get(thread_id)
+        if waiter is None:
+            waiter = asyncio.Condition()
+            self._event_waiters[thread_id] = waiter
+        async with waiter:
+            if self._event_generations.get(thread_id, 0) == generation:
+                try:
+                    await asyncio.wait_for(waiter.wait(), timeout=timeout)
+                except asyncio.TimeoutError:
+                    pass
+        return self._event_generations.get(thread_id, 0)
 
     async def _stream_adapter_events(
         self,

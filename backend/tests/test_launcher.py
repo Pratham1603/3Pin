@@ -150,7 +150,21 @@ def test_child_commands_and_env_keep_token_out_of_command_line(tmp_path: Path) -
     assert env["THREE_PIN_DATA_DIR"] == str(tmp_path)
     assert json.loads(env["ALLOWED_WORKSPACE_ROOTS"]) == [str(tmp_path)]
     assert "WORKTREE_ROOT" not in env
+    assert "THREE_PIN_BOOTSTRAP_CODE" not in env
     assert token not in " ".join(backend + streamlit)
+
+    bootstrap = "per-launch-bootstrap-code"
+    env_with_bootstrap = build_child_env(
+        base_env={"PATH": "x", "THREE_PIN_BOOTSTRAP_CODE": "stale"},
+        data_dir=tmp_path,
+        api_url="http://127.0.0.1:8123",
+        api_token=token,
+        allowed_workspace_roots=[str(tmp_path)],
+        worktree_root=None,
+        bootstrap_code=bootstrap,
+    )
+    assert env_with_bootstrap["THREE_PIN_BOOTSTRAP_CODE"] == bootstrap
+    assert bootstrap not in " ".join(backend + streamlit)
 
 
 def test_launcher_starts_supervises_logs_opens_browser_and_stops(
@@ -167,6 +181,11 @@ def test_launcher_starts_supervises_logs_opens_browser_and_stops(
     factory = _Factory()
     opened: list[str] = []
     stop_event = threading.Event()
+    frontend_dist = tmp_path / "frontend-dist"
+    frontend_dist.mkdir()
+    (frontend_dist / "index.html").write_text(
+        "<!doctype html><div id=\"root\"></div>", encoding="utf-8"
+    )
 
     def open_browser(url: str) -> bool:
         opened.append(url)
@@ -182,6 +201,7 @@ def test_launcher_starts_supervises_logs_opens_browser_and_stops(
         base_env={"PATH": os.environ.get("PATH", "")},
         log_max_bytes=128,
         log_backup_count=1,
+        frontend_dist=frontend_dist,
     )
 
     assert launcher.run(stop_event) == 0
@@ -192,6 +212,7 @@ def test_launcher_starts_supervises_logs_opens_browser_and_stops(
         assert process.kwargs["shell"] is False
         assert "API_TOKEN" not in " ".join(process.command)
         assert launcher.api_token not in " ".join(process.command)
+        assert launcher.bootstrap_code not in " ".join(process.command)
         assert process.returncode is not None
     assert "uvicorn" in backend_process.command
     assert "streamlit" in streamlit_process.command
@@ -199,9 +220,19 @@ def test_launcher_starts_supervises_logs_opens_browser_and_stops(
     assert launcher.backend_port_value is not None
     assert launcher.streamlit_port is not None
 
+    assert launcher.api_token is not None
+    assert launcher.bootstrap_code is not None
+    assert launcher.bootstrap_code != launcher.api_token
+    assert launcher.ready_url == f"{launcher.backend_url}/app/"
+    assert launcher.ui_url == (
+        f"{launcher.backend_url}/app/#bootstrap={launcher.bootstrap_code}"
+    )
+
     backend_env = backend_process.kwargs["env"]
     ui_env = streamlit_process.kwargs["env"]
     assert backend_env["API_TOKEN"] == launcher.api_token
+    assert backend_env["THREE_PIN_BOOTSTRAP_CODE"] == launcher.bootstrap_code
+    assert "THREE_PIN_BOOTSTRAP_CODE" not in ui_env
     assert ui_env["THREE_PIN_API_TOKEN"] == launcher.api_token
     assert backend_env["THREE_PIN_API_URL"] == launcher.backend_url
     assert ui_env["THREE_PIN_API_URL"] == launcher.backend_url
@@ -223,6 +254,45 @@ def test_launcher_starts_supervises_logs_opens_browser_and_stops(
     )
     assert "child output line" in log_text
     assert launcher.api_token not in log_text
+    assert launcher.bootstrap_code not in log_text
+    assert "#bootstrap=" not in log_text
+    assert f"Ready: UI={launcher.ready_url}" in log_text
+
+
+def test_launcher_falls_back_to_streamlit_when_frontend_not_built(
+    tmp_path: Path,
+) -> None:
+    """Without frontend/dist, the launcher opens the legacy Streamlit URL."""
+    data_dir = tmp_path / "fallback-data"
+    factory = _Factory()
+    opened: list[str] = []
+    stop_event = threading.Event()
+
+    def open_browser(url: str) -> bool:
+        opened.append(url)
+        stop_event.set()
+        return True
+
+    launcher = Launcher(
+        data_dir=data_dir,
+        process_factory=factory,
+        browser_open=open_browser,
+        health_check=lambda url: True,
+        port_check=lambda host, port: True,
+        base_env={},
+        frontend_dist=tmp_path / "missing-frontend-dist",
+    )
+
+    assert launcher.run(stop_event) == 0
+    assert launcher.streamlit_port is not None
+    legacy_url = f"http://127.0.0.1:{launcher.streamlit_port}"
+    assert launcher.ready_url == legacy_url
+    assert launcher.ui_url == legacy_url
+    assert opened == [legacy_url]
+    assert launcher.bootstrap_code is not None
+    assert launcher.bootstrap_code not in legacy_url
+    backend_env = factory.processes[0].kwargs["env"]
+    assert backend_env["THREE_PIN_BOOTSTRAP_CODE"] == launcher.bootstrap_code
 
 
 def test_launcher_first_run_skips_browser_and_passes_empty_roots(
@@ -404,6 +474,7 @@ def test_launcher_smoke_start_health_stop(tmp_path: Path) -> None:
             "storage_backend": "sqlite",
         }
         assert "3PIN UI:" in output()
+        assert "#bootstrap=" not in output()
         assert (data_dir / "3pin.sqlite3").exists()
         assert (data_dir / "logs" / "backend.log").exists()
         assert (data_dir / "logs" / "streamlit.log").exists()

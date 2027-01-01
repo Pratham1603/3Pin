@@ -19,7 +19,7 @@ async def test_api_end_to_end_with_sqlite(tmp_path: Path) -> None:
     async with (
         app.router.lifespan_context(app),
         httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app), base_url="http://test"
+            transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:8000"
         ) as client,
     ):
         health = await client.get("/health")
